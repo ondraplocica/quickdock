@@ -15,6 +15,7 @@ spring motion, Material You colours and a translucent "blur behind" look.
   panel with sliders and toggles, and more.
 * One settings window for everything: layout, the bar and quick-settings builders, themes, every widget's settings,
   and accounts / credentials. Or edit one JSON file.
+* An optional Liquid Glass look: the bar and dropdowns bend and blur what is behind them (Settings → General → Glass).
 * Writing your own widget is two files: see [docs/WRITING_WIDGETS.md](docs/WRITING_WIDGETS.md).
 
 > **Status:** This is a personal project made public as I had trouble finding what suited me. Bug reports welcome! :)
@@ -89,6 +90,10 @@ live. The most useful keys:
 | `dropdownScale` | `0.7` to `1.8` | scales the dropdowns |
 | `opacity` | `0.1` to `1` | bar fill opacity |
 | `panelOpacity` | `0.3` to `1` | dropdown / quick-settings opacity (lower = more blur behind) |
+| `glass` | `true` / `false` | Liquid Glass look for the bar, dropdowns and quick settings (off by default) |
+| `glassTint`, `glassPopTint` | `0` to `1` | glass tint on the bar (default `0.1`) and on dropdowns (default `0.42`) |
+| `glassLive` | `true` / `false` | the glass follows the windows behind it, not just the wallpaper (off by default; needs Hyprland's window close animations) |
+| `glassWallpaper` | path | the picture the bar's glass bends; by default DankMaterialShell's wallpaper |
 | `theme` | `"auto"`, a preset id, `"user:<id>"` | colours; `"auto"` = DankMaterialShell's palette (Lavender without DMS) |
 | `customThemes` | object | your themes: `{ "<id>": { "name", "tint", "colors": { "primary": "#…", … } } }` (made in Settings → Theme) |
 | `accent` | colour or `""` | overrides the theme's primary colour (`""` follows the theme) |
@@ -176,6 +181,18 @@ Keep private widgets out of the repo with `scripts/new-widget.sh <id>`: they liv
 | `core/` | `Theme` (tokens), `Themes` (palettes), `Dock` (live config), `Tile`, `Popover`, `Quick` (quick tiles), `QsStyle` (Material surface), `Settings` + `Page*` (the settings window), controls |
 | `widgets/<id>/` | one folder per widget: `manifest.json` + `Widget.qml` |
 | `scripts/` | installer, widget scaffolder, settings launcher, `accounts.py` (credentials), `extensions.py` (customise / create widgets), window placement helper, Google OAuth helper |
+
+### Liquid Glass
+
+Turn on **Glass** in Settings → General. The bar bends your wallpaper, which it reads from DankMaterialShell
+(`~/.local/state/DankMaterialShell/session.json`, "Fill" mode only), or from `glassWallpaper` in `dock.json`. With no
+wallpaper it keeps the translucent look above. Each dropdown takes a snapshot of the screen as it opens and bends that.
+If the snapshot takes longer than 150 ms, the dropdown opens with the plain surface.
+
+**Live glass** makes the glass follow the windows behind it. It captures those windows many times a second, so it
+costs more, and it stays off while Hyprland's window close animations are off, because Quickshell can crash then.
+
+The glass shader and the capture guards come from [MacShell](https://github.com/0-ss/MacShell) (MIT, see NOTICE.md).
 
 ## Known limitations
 
