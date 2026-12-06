@@ -1,8 +1,14 @@
 # Third-party notes
 
-quickdock is MIT licensed (see LICENSE). One third-party script is bundled: `widgets/claude/get-claude-usage`, from the
-claudeCodeUsage plugin by Nicolas Bellamy (MIT, licence text in `widgets/claude/LICENSE.claudeCodeUsage`). No third-party
-fonts or images are bundled. quickdock relies on, but does not include:
+quickdock is MIT licensed (see LICENSE). Two pieces of third-party code are bundled:
+
+* `widgets/claude/get-claude-usage`, from the claudeCodeUsage plugin by Nicolas Bellamy (MIT, licence text in
+  `widgets/claude/LICENSE.claudeCodeUsage`).
+* `core/glass/liquidglass.frag` (and its compiled `.qsb`), MacShell's Liquid Glass shader
+  ([0-ss/MacShell](https://github.com/0-ss/MacShell), MIT, Copyright (c) 2026 Rickky, licence text in the file's header).
+  quickdock's changes are marked `quickdock:` in the file.
+
+No third-party fonts or images are bundled. quickdock relies on, but does not include:
 
 * **Quickshell** (LGPL-3.0) and **Hyprland** (BSD-3-Clause), the runtime it runs on.
 * **Material Symbols Rounded** (Apache-2.0, Google): the icon font, installed from your distro or DankMaterialShell.
