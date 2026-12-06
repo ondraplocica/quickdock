@@ -228,9 +228,10 @@ ShellRoot {
                 active: (Dock.glass && win.visible) || win.backdropBusy
                 sourceComponent: GlassBackdrop {
                     screen: win.modelData
-                    mode: Dock.glassLive ? "live" : "wallpaper"
+                    mode: Dock.liveGlass ? "live" : "wallpaper"
                     shown: Dock.glass && win.visible
                     name: "bar " + win.modelData.name
+                    liveFps: 5
                     wallpaper: Dock.wallpaperFor(win.modelData.name)
                     // the whole strip along the bar, so a compact bar that grows or shrinks keeps the same texture
                     region: Qt.rect(0, win.scrY, win.modelData.width, win.height)
