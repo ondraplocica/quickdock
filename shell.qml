@@ -66,9 +66,14 @@ ShellRoot {
             width: segRow.implicitWidth + (Dock.style === "segments" ? 2 * Theme.gap : 0)
             height: Theme.tileHeight + 2 * Theme.gap
 
+            BarGlass {    // segment background on a glass bar ("segments" style only)
+                anchors.fill: parent
+                visible: Dock.style === "segments" && barReady
+                radius: Theme.dockRadius
+            }
             Rectangle {   // segment background ("segments" style only)
                 anchors.fill: parent
-                visible: Dock.style === "segments"
+                visible: Dock.style === "segments" && !(QsWindow.window && QsWindow.window.glassReady === true)
                 radius: Theme.dockRadius
                 color: Theme.dockFill
                 border.width: 1; border.color: Theme.hairline
@@ -181,6 +186,40 @@ ShellRoot {
             WlrLayershell.namespace: "quickdock"
             WlrLayershell.layer: WlrLayer.Top
 
+            // Glass: the bar's shapes (BarGlass) bend a blurred crop of the wallpaper behind the bar. Turning it on or
+            // off only switches what is drawn; the bar is not rebuilt.
+            // Where Hyprland puts this bar, in screen pixels, from the layer anchors and margins (a Wayland client is
+            // not told its position; Hyprland rounds a centred half pixel up). Assumes no other layer's exclusive zone
+            // on this edge moves the bar.
+            readonly property real scrX: root.sections ? (Dock.fullWidth ? 0 : Dock.sideMargin)
+                : Math.round((modelData.width - width) / 2)
+            readonly property real scrY: Dock.atTop ? Dock.edgeMargin : modelData.height - height - Dock.edgeMargin
+            readonly property alias barBackdrop: backdrop
+            readonly property bool glassReady: Dock.glass && backdrop.ready
+            // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible
+            readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
+            // Screen position and scale of `item`'s top-left corner, for a BarGlass in this window. It reads every
+            // ancestor's geometry and scale, so a binding that calls it follows layout changes and the hover lift.
+            function glassAt(item) {
+                let s = 1;
+                for (let p = item; p; p = p.parent) {
+                    s *= p.scale;
+                    void (p.x + p.y + p.width + p.height);
+                }
+                const m = item.mapToItem(null, 0, 0);
+                return { x: scrX + m.x, y: scrY + m.y, s: s };
+            }
+            GlassBackdrop {
+                id: backdrop
+                screen: win.modelData
+                mode: Dock.glassLive ? "live" : "wallpaper"
+                // nothing is loaded while glass is off or this screen shows no bar
+                wallpaper: Dock.glass && win.visible ? Dock.wallpaperFor(win.modelData.name) : ""
+                // the whole strip along the bar, so a compact bar that grows or shrinks keeps the same texture
+                region: Qt.rect(0, win.scrY, win.modelData.width, win.height)
+                blur: win.glassNeutral ? 0 : 22
+            }
+
             // Everything is laid out at 1x inside `holder`, then scaled as one piece.
             Item {
                 id: holder
@@ -189,13 +228,18 @@ ShellRoot {
                 height: Theme.tileHeight + 2 * Theme.gap
                 scale: Dock.uiScale
 
+                BarGlass {
+                    anchors.fill: parent
+                    visible: Dock.style === "bar" && barReady
+                    radius: dock.radius
+                }
                 Rectangle {
                     id: dock
                     anchors.fill: parent
                     // "bar" = one shared background; "segments"/"pills" draw their own backgrounds below
-                    color: Dock.style === "bar" ? Theme.dockFill : "transparent"
+                    color: Dock.style === "bar" && !win.glassReady ? Theme.dockFill : "transparent"
                     radius: Dock.fullWidth && Dock.style === "bar" ? 0 : Theme.dockRadius
-                    border.width: Dock.style === "bar" ? 1 : 0
+                    border.width: Dock.style === "bar" && !win.glassReady ? 1 : 0
                     border.color: Theme.hairline
 
                     Row {   // compact layout: everything in one centred row

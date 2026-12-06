@@ -7,8 +7,9 @@ import "../../core"
 Tile {
     id: w
     interactive: false
-    color: Dock.style === "pills" ? Theme.dockFill : "transparent"
-    border.width: Dock.style === "pills" ? 1 : 0
+    // its own pill in "pills" style; on a glass bar the Tile draws that pill as glass
+    color: Dock.style === "pills" && !glassPill ? Theme.dockFill : "transparent"
+    border.width: Dock.style === "pills" && !glassPill ? 1 : 0
     implicitWidth: row.implicitWidth + 8
 
     readonly property var pinned: ((Dock.cfg.widgetConfig || {}).apps || {}).pinned || []
