@@ -202,6 +202,11 @@ ShellRoot {
             readonly property real scrX: placeAt(width, height).x + placeFix.x
             readonly property real scrY: placeAt(width, height).y + placeFix.y
             readonly property GlassBackdrop barBackdrop: backdropLoader.item
+            property bool backdropBusy: false
+            Connections {
+                target: win.barBackdrop
+                function onBusyChanged() { win.backdropBusy = win.barBackdrop.busy; }
+            }
             readonly property bool glassReady: Dock.glass && !!barBackdrop && barBackdrop.ready
             // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible
             readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
@@ -216,13 +221,16 @@ ShellRoot {
                 const m = item.mapToItem(null, 0, 0);
                 return { x: scrX + m.x, y: scrY + m.y, s: s };
             }
-            // nothing is created or loaded while glass is off or this screen shows no bar
+            // Nothing is created or loaded while glass is off or this screen shows no bar. Live glass: kept a moment
+            // longer, until its window captures have let go (busy).
             Loader {
                 id: backdropLoader
-                active: Dock.glass && win.visible
+                active: (Dock.glass && win.visible) || win.backdropBusy
                 sourceComponent: GlassBackdrop {
                     screen: win.modelData
                     mode: Dock.glassLive ? "live" : "wallpaper"
+                    shown: Dock.glass && win.visible
+                    name: "bar " + win.modelData.name
                     wallpaper: Dock.wallpaperFor(win.modelData.name)
                     // the whole strip along the bar, so a compact bar that grows or shrinks keeps the same texture
                     region: Qt.rect(0, win.scrY, win.modelData.width, win.height)
