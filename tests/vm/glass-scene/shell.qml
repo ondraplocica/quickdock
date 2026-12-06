@@ -5,12 +5,12 @@ import "core"
 
 // Test scene for the glass components (test VM only): tests/vm/grid.png on the background layer, and one glass panel
 // over it on an overlay window. Run: quickshell -p <repo>/tests/vm/glass-scene
-//   GLASS_NEUTRAL=1        no tint, blur, refraction, rim, grain or saturation: the panel must be invisible
-//   GLASS_MODE=snapshot    the backdrop takes a screen snapshot instead of loading the grid
+//   QUICKDOCK_GLASS_NEUTRAL=1      no tint, blur, refraction, rim, grain or saturation: the panel must be invisible
+//   QUICKDOCK_GLASS_MODE=snapshot  the backdrop takes a screen snapshot instead of loading the grid
 // `core` here is a symlink to the repo's core: Quickshell does not load imports from outside the shell's folder.
 ShellRoot {
     id: root
-    readonly property bool neutral: Quickshell.env("GLASS_NEUTRAL") === "1"
+    readonly property bool neutral: Quickshell.env("QUICKDOCK_GLASS_NEUTRAL") === "1"
     readonly property string grid: Quickshell.shellDir.replace(/\/$/, "").replace(/\/[^\/]*$/, "") + "/grid.png"
     readonly property var scr: Quickshell.screens[0]
 
@@ -41,7 +41,7 @@ ShellRoot {
         GlassBackdrop {
             id: bd
             screen: root.scr
-            mode: Quickshell.env("GLASS_MODE") || "wallpaper"
+            mode: Quickshell.env("QUICKDOCK_GLASS_MODE") || "wallpaper"
             wallpaper: root.grid
             region: Qt.rect(panel.screenX, panel.screenY, panel.width, panel.height)
             blur: root.neutral ? 0 : 22
