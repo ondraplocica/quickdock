@@ -51,7 +51,7 @@ Item {
     }
     function exportJson() {
         const a = Themes.active;
-        Quickshell.execDetached(["wl-copy", JSON.stringify({ name: a.name, tint: a.tint, colors: a.colors }, null, 2)]);
+        Dock.launch(["wl-copy", JSON.stringify({ name: a.name, tint: a.tint, colors: a.colors }, null, 2)]);
         copied.restart();
     }
     function importJson(text) {

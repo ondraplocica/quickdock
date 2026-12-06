@@ -340,7 +340,7 @@ Item {
                         Rectangle { width: 38; height: 34; radius: 10; color: Theme.control
                             Icon { anchors.centerIn: parent; name: win.validIcon(fIcon.text.trim().toLowerCase()) ? fIcon.text.trim().toLowerCase() : "bolt"; size: 20 } }
                         IconButton { width: 34; height: 34; radius: 17; icon: "search"     // browse Material Symbols names
-                            onClicked: Quickshell.execDetached(["xdg-open", "https://fonts.google.com/icons"]) } }
+                            onClicked: Dock.launch(["xdg-open", "https://fonts.google.com/icons"]) } }
                     Field { id: fCmd; width: parent.width; hint: "Command"; maxLen: 300; mono: true }
                     Row { spacing: 8
                         PillButton { text: win.editId ? "Update" : "Add"; icon: win.editId ? "check" : "add"; primary: true; onClicked: win.saveCustom() }

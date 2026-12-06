@@ -38,7 +38,7 @@ Tile {
         const c = setCmd(file);
         if (!c) return;
         w.current = file;
-        Quickshell.execDetached(c);
+        Dock.launch(c);
         reload.restart();
     }
     function random() { if (files.length) apply(files[Math.floor(Math.random() * files.length)].path); }
@@ -77,7 +77,7 @@ Tile {
                     color: fm.containsMouse ? Theme.tileFillHover : Qt.rgba(1, 1, 1, 0.08)
                     Text { id: fl; anchors.centerIn: parent; text: "Open folder"; color: Theme.text; font.family: Theme.font; font.pixelSize: 11 }
                     MouseArea { id: fm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { const d = String(w.dirs[0]); Quickshell.execDetached(["xdg-open", d.indexOf("~/") === 0 ? w.home + d.slice(1) : d]); } } }
+                        onClicked: { const d = String(w.dirs[0]); Dock.launch(["xdg-open", d.indexOf("~/") === 0 ? w.home + d.slice(1) : d]); } } }
             }
             Text { visible: w.loaded && w.files.length === 0; x: 18; y: 70; width: parent.width - 36; wrapMode: Text.WordWrap
                 color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12

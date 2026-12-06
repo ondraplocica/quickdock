@@ -42,8 +42,8 @@ Tile {
     }
     function open(it) {
         pop.open = false;
-        if (it.type === "app") { const e = entryOf(it); if (e) e.execute(); }
-        else Quickshell.execDetached(["xdg-open", it.path]);
+        if (it.type === "app") { const e = entryOf(it); Dock.launchEntry(e); }
+        else Dock.launch(["xdg-open", it.path]);
     }
     function pick(kind) {
         pop.open = false;
