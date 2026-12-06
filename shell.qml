@@ -208,8 +208,9 @@ ShellRoot {
                 function onBusyChanged() { win.backdropBusy = win.barBackdrop.busy; }
             }
             readonly property bool glassReady: Dock.glass && !!barBackdrop && barBackdrop.ready
-            // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible
-            readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
+            // QUICKDOCK_GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be
+            // invisible
+            readonly property bool glassNeutral: Quickshell.env("QUICKDOCK_GLASS_NEUTRAL") === "1"
             // Screen position and scale of `item`'s top-left corner, for a BarGlass in this window. It reads every
             // ancestor's geometry and scale, so a binding that calls it follows layout changes and the hover lift.
             function glassAt(item) {

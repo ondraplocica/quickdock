@@ -7,7 +7,7 @@
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
 #   EXTRA='<json>'  merged into dock.json last, e.g. '{"glass": false, "scale": 0.8}'
-#   DOCK_ENV='K=V'  environment for the dock, e.g. GLASS_NEUTRAL=1
+#   DOCK_ENV='K=V'  environment for the dock, e.g. QUICKDOCK_GLASS_NEUTRAL=1
 #   WAIT=6          seconds between start and shot
 #   GEOM='x,y wxh'  shot region (default: a 160 px strip along the bar's edge)
 #   KEEP=1          leave the dock running

@@ -55,12 +55,14 @@ PopupWindow {
     property bool snapBusy: false
     // the backdrop's window captures still let go of their sources (live glass)
     property bool liveBusy: false
-    // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible.
-    // GLASS_NO_SNAPSHOT=1 (VM tests only): never take the snapshot, so every opening shows the plain fallback.
-    readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
-    readonly property bool noSnapshot: Quickshell.env("GLASS_NO_SNAPSHOT") === "1"
-    // GLASS_SNAPSHOT_WAIT=<ms> (VM tests only): how long to wait for the frame; software rendering takes about a second
-    readonly property int snapshotWait: parseInt(Quickshell.env("GLASS_SNAPSHOT_WAIT")) || 150
+    // QUICKDOCK_GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible.
+    // QUICKDOCK_GLASS_NO_SNAPSHOT=1 (VM tests only): never take the snapshot, so every opening shows the plain
+    // fallback.
+    readonly property bool glassNeutral: Quickshell.env("QUICKDOCK_GLASS_NEUTRAL") === "1"
+    readonly property bool noSnapshot: Quickshell.env("QUICKDOCK_GLASS_NO_SNAPSHOT") === "1"
+    // QUICKDOCK_GLASS_SNAPSHOT_WAIT=<ms> (VM tests only): how long to wait for the frame, at least 50 ms; software
+    // rendering takes about a second
+    readonly property int snapshotWait: Math.max(50, parseInt(Quickshell.env("QUICKDOCK_GLASS_SNAPSHOT_WAIT")) || 150)
 
     // Anchor to an invisible item that reaches past the dock edge, so the panel starts a clear gap
     // beyond the dock instead of overlapping it (anchor.margins only constrain screen-edge sliding).
