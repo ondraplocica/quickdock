@@ -3,22 +3,27 @@ import Quickshell
 import Quickshell.Io
 import "core"
 
-// Stand-alone launcher for the two builder windows, independent of the running dock process:
-//   BUILDER=bar|qs quickshell -p ~/quickdock/builders.qml        (or scripts/open-builder.sh bar|qs)
-// It reads and writes the same config/dock.json, so the live dock picks up Apply through its file watch. Because
+// Stand-alone launcher for the settings window, independent of the running dock process:
+//   BUILDER=<page> quickshell -p ~/quickdock/builders.qml        (or scripts/open-builder.sh [page])
+//   page: general | bar | quick (or qs) | theme | extensions | accounts | a widget id (its settings)
+// It reads and writes the same config/dock.json, so the live dock picks changes up through its file watch. Because
 // this is a separate process, Dock.closeAll() here cannot reach the live dock's dropdowns: it asks the live dock
-// to close them over IPC first (Apply already waits ~450 ms after closeAll before saving). The process exits when
-// the builder window is closed.
+// to close them over IPC first (saves that rebuild widgets wait ~450 ms after closeAll). The process exits when
+// the window is closed.
 ShellRoot {
     id: root
     settings.watchFiles: false
     readonly property string repo: String(Qt.resolvedUrl(".")).replace("file://", "").replace(/\/$/, "")
-    readonly property bool wantQs: Quickshell.env("BUILDER") === "qs"
+    readonly property string want: Quickshell.env("BUILDER") || "general"
+    readonly property var pages: ["general", "bar", "quick", "qs", "theme", "extensions", "accounts"]
 
-    Builder { id: bar; visible: !root.wantQs
-        onVisibleChanged: if (!visible && !qs.visible) Qt.quit() }
-    QsBuilder { id: qs; visible: root.wantQs
-        onVisibleChanged: if (!visible && !bar.visible) Qt.quit() }
+    Settings {
+        id: sw
+        visible: true
+        onVisibleChanged: if (!visible) Qt.quit()
+        Component.onCompleted: { if (root.pages.indexOf(root.want) >= 0) go(root.want, ""); else go("extensions", root.want); }
+    }
+    Connections { target: Dock; function onOpenSettings(page, focus) { sw.go(page, focus); } }
 
     Connections { target: Dock; function onCloseAll() { closeLive.running = true; } }
     // the running dock is the quickshell instance whose config is this repo's shell.qml

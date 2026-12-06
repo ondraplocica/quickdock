@@ -1,1 +1,10 @@
-{ "id": "notes", "name": "Notes", "description": "Scratchpad that autosaves to ~/.local/share/quickdock/notes.md (override with widgetConfig.notes.file)", "version": "0.1.0" }
+{
+  "id": "notes",
+  "name": "Notes",
+  "description": "Scratchpad that autosaves to ~/.local/share/quickdock/notes.md (override with widgetConfig.notes.file)",
+  "version": "0.1.0",
+  "icon": "sticky_note_2",
+  "options": [
+    {"key": "file", "type": "path", "label": "Notes file", "default": "~/.local/share/quickdock/notes.md"}
+  ]
+}

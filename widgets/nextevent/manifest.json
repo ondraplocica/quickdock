@@ -1,1 +1,13 @@
-{ "id": "nextevent", "name": "Next event", "description": "Countdown chip to your next calendar event (amber under 15 min) + upcoming agenda; reuses the clock widget's calendar link and local events. widgetConfig.nextevent: hideWhenEmpty, warnMinutes, horizonDays, h12", "version": "0.1.0" }
+{
+  "id": "nextevent",
+  "name": "Next event",
+  "description": "Countdown chip to your next calendar event (amber under 15 min) + upcoming agenda; reuses the clock widget's calendar link and local events. widgetConfig.nextevent: hideWhenEmpty, warnMinutes, horizonDays, h12",
+  "version": "0.1.0",
+  "icon": "event_upcoming",
+  "options": [
+    {"key": "hideWhenEmpty", "type": "bool", "label": "Hide when nothing is coming up", "default": true},
+    {"key": "warnMinutes", "type": "number", "label": "Warning threshold (min)", "default": 15, "min": 0, "max": 240},
+    {"key": "horizonDays", "type": "number", "label": "Look-ahead (days)", "default": 7, "min": 1, "max": 31},
+    {"key": "h12", "type": "bool", "label": "12-hour times", "default": false}
+  ]
+}

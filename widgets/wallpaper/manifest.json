@@ -1,1 +1,11 @@
-{ "id": "wallpaper", "name": "Wallpaper", "description": "Thumbnail grid of the images in your wallpaper folder(s); click to set. Backend autodetected (dms, awww, swww, hyprpaper) or widgetConfig.wallpaper.command with {file}; folders in widgetConfig.wallpaper.dirs", "version": "0.1.0" }
+{
+  "id": "wallpaper",
+  "name": "Wallpaper",
+  "description": "Thumbnail grid of the images in your wallpaper folder(s); click to set. Backend autodetected (dms, awww, swww, hyprpaper) or widgetConfig.wallpaper.command with {file}; folders in widgetConfig.wallpaper.dirs",
+  "version": "0.1.0",
+  "icon": "wallpaper",
+  "options": [
+    {"key": "dirs", "type": "list", "label": "Folders", "default": ["~/Pictures/Wallpapers", "~/Pictures"]},
+    {"key": "command", "type": "list", "label": "Set command", "default": [], "placeholder": "swww\nimg\n{file}"}
+  ]
+}

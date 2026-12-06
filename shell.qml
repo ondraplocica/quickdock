@@ -20,7 +20,6 @@ ShellRoot {
     readonly property int quickInit: Quick.ids.length
     // Start the notification history listener at startup so it collects even before the bell is clicked
     readonly property int notifInit: Notifs.items.length
-    Binding { target: Theme; property: "accent"; value: root.cfg.accent || "#8ab4ff" }
 
     // "widgets" is a flat list: ids, "|" (segment break) and "@left" / "@center" / "@right" (start of a zone).
     // Compact layout: one centred dock, markers act like breaks. Sections layout: full-width bar with
@@ -92,9 +91,13 @@ ShellRoot {
                     delegate: Loader {
                         required property string modelData
                         source: UserWidgets.settled ? UserWidgets.source(modelData.split(":")[0]) : ""
+                        // `config` follows dock.json live (settings window), but is only re-assigned when THIS widget's
+                        // block really changed, so saving another widget's settings does not poke every widget
+                        readonly property string cfgJson: JSON.stringify((root.cfg.widgetConfig || {})[modelData] || {})
+                        onCfgJsonChanged: if (item) item.config = JSON.parse(cfgJson)
                         onLoaded: {
                             item.instanceId = modelData;
-                            item.config = (root.cfg.widgetConfig || {})[modelData] || ({});
+                            item.config = JSON.parse(cfgJson);
                             root.items[modelData] = item;
                         }
                         onStatusChanged: if (status === Loader.Error) console.warn("widget failed:", modelData)
@@ -104,16 +107,20 @@ ShellRoot {
         }
     }
 
-    // Builder windows. A Quickshell window that was closed once cannot be shown again, so each builder lives in a
+    // The settings window. A Quickshell window that was closed once cannot be shown again, so it lives in a
     // LazyLoader: opening activates it (fresh window), closing destroys it (next open creates a new one).
-    LazyLoader { id: barLoader; active: false
-        Builder { visible: true; onVisibleChanged: if (!visible) barClose.restart() } }
-    Timer { id: barClose; interval: 50; onTriggered: barLoader.active = false }
-    Connections { target: Dock; function onOpenBuilder() { barLoader.active = true; } }
-    LazyLoader { id: qsLoader; active: false
-        QsBuilder { visible: true; onVisibleChanged: if (!visible) qsClose.restart() } }
-    Timer { id: qsClose; interval: 50; onTriggered: qsLoader.active = false }
-    Connections { target: Dock; function onOpenQsBuilder() { qsLoader.active = true; } }
+    property string setPage: "general"
+    property string setFocus: ""
+    LazyLoader { id: setLoader; active: false
+        Settings { visible: true; onVisibleChanged: if (!visible) setClose.restart()
+            Component.onCompleted: go(root.setPage, root.setFocus) } }
+    Timer { id: setClose; interval: 50; onTriggered: setLoader.active = false }
+    Connections { target: Dock
+        function onOpenSettings(page, focus) {
+            root.setPage = page || "general"; root.setFocus = focus || "";
+            if (setLoader.active && setLoader.item) setLoader.item.go(root.setPage, root.setFocus);
+            else setLoader.active = true;
+        } }
 
     // quickshell -p ~/quickdock ipc call dock toggle weather   (handy for testing popovers)
     IpcHandler {
@@ -122,10 +129,15 @@ ShellRoot {
             const it = root.items[id];
             if (it && it.toggle) it.toggle();
         }
-        // open the interactive bar builder: ... ipc call dock builder
-        function builder(): void { Dock.openBuilder(); }
-        // open the quick-settings builder: ... ipc call dock qsbuilder
-        function qsbuilder(): void { Dock.openQsBuilder(); }
+        // open the settings window: ... ipc call dock config [general|bar|quick|theme|extensions|accounts|<widget id>]
+        function config(page: string): void {
+            const pages = ["general", "bar", "quick", "qs", "theme", "extensions", "accounts"];
+            if (!page || pages.indexOf(page) >= 0) Dock.openSettings(page || "general", "");
+            else Dock.openSettings("extensions", page);            // a widget id: its settings on the Extensions page
+        }
+        // the settings window on the Bar / Quick settings page (the old builder commands)
+        function builder(): void { Dock.openSettings("bar", ""); }
+        function qsbuilder(): void { Dock.openSettings("quick", ""); }
         // close every popup (dropdowns, tooltips, menus) -- run this, wait ~1 s, THEN restart the dock
         function closeAll(): void { Dock.closeAll(); }
         // run a widget's own test/quick action: ... ipc call dock action quicksettings out
@@ -133,7 +145,7 @@ ShellRoot {
             const it = root.items[id];
             if (it && it.action) it.action(arg);
         }
-        // open a widget's settings page (if it has one): ... ipc call dock settings quicksettings
+        // a widget's own settings action (e.g. the Home entity picker): ... ipc call dock settings home
         function settings(id: string): void {
             const it = root.items[id];
             if (it && it.openSettings) it.openSettings();
