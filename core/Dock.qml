@@ -34,24 +34,33 @@ Singleton {
     readonly property bool glass: cfg.glass === true
     readonly property bool glassLive: cfg.glassLive === true
     // Live glass runs only where it is safe (Glass.liveGlassAvailable: Hyprland's close animations on); the settings
-    // hide its toggle otherwise. Checked while Glass is on: when it turns on, on configreloaded, when Settings ->
-    // General opens, and every 10 s while live glass is on (`hyprctl keyword` sends no event).
+    // hide its toggle otherwise. `hyprctl keyword` sends no event, so it is checked while Glass is on: when it turns
+    // on, on configreloaded, when Settings -> General opens, every 10 s while live glass is on, and each time a live
+    // backdrop is about to capture windows again (GlassBackdrop waits for the answer). Requests within 50 ms share one
+    // hyprctl call. liveChecked() fires on each answer; liveCheckedAt is its time (ms).
     property bool liveGlassAvailable: false
+    property real liveCheckedAt: 0
+    signal liveChecked()
     readonly property bool liveGlass: glass && glassLive && liveGlassAvailable
-    function checkLiveGlass() { if (glass && !animProc.running) animProc.running = true; }
+    function checkLiveGlass() { if (glass) liveCheckT.start(); }
     onGlassChanged: checkLiveGlass()
+    // a request while a call runs is served by that call's answer
+    Timer { id: liveCheckT; interval: 50; onTriggered: if (!animProc.running) animProc.running = true }
+    // an answer that is not JSON (Hyprland too busy to answer in time): ask again in a second
+    Timer { id: liveRetryT; interval: 1000; onTriggered: dock.checkLiveGlass() }
     Process {
         id: animProc
-        command: ["sh", "-c", "printf '{\"o\":'; hyprctl getoption animations:enabled -j; printf ',\"a\":';"
-            + " hyprctl animations -j; printf '}'"]
+        command: ["hyprctl", "-j", "--batch", "getoption animations:enabled; animations"]
         stdout: StdioCollector {
             onStreamFinished: {
-                let ok = false;
-                try {
-                    const j = JSON.parse(text);
-                    ok = Glass.liveGlassAvailable(j.o, j.a);
-                } catch (e) {}
+                const ok = Glass.parseLiveCheck(text);
+                if (ok === null) {
+                    liveRetryT.restart();
+                    return;
+                }
                 dock.liveGlassAvailable = ok;
+                dock.liveCheckedAt = Date.now();
+                dock.liveChecked();
             }
         }
     }
