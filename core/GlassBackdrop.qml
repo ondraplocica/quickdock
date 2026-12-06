@@ -195,7 +195,26 @@ Item {
                 // captures
                 property bool churn: false
                 property bool monChange: false
-                readonly property bool paused: churn || storm || monChange
+                readonly property bool blocked: churn || storm || monChange
+                // Live glass may have become unsafe since the last check (Dock.checkLiveGlass; `hyprctl keyword` sends
+                // no event). Each time captures are about to run again (`on`, a dropdown on this screen closed, the end
+                // of a pause) nothing is captured until an answer says it is still safe. After a pause an answer up to
+                // 1 s old does, so windows opening and closing do not call hyprctl each time.
+                property bool cleared: false
+                readonly property bool paused: blocked || !cleared
+                onBlockedChanged: recheck(false)
+                function recheck(fresh) {
+                    cleared = false;
+                    if (!on || blocked) return;
+                    if (!fresh && Date.now() - Dock.liveCheckedAt < 1000) cleared = Dock.liveGlass;
+                    else Dock.checkLiveGlass();
+                }
+                Connections {
+                    target: Dock
+                    function onLiveChecked() { if (wins.on && !wins.blocked) wins.cleared = Dock.liveGlass; }
+                }
+                // a dropdown on this screen captured (the bar asked for no frames meanwhile)
+                property bool dropWait: false
                 readonly property int fastMs: Math.max(16, Math.round(1000 / Math.max(1, bd.liveFps)))
                 readonly property int slowMs: 500
                 // this is a dropdown backdrop: registered with CaptureGate while it captures, so the bar pauses
@@ -223,13 +242,16 @@ Item {
                 }
                 onPollingChanged: if (polling) start()
                 onOnChanged: {
-                    if (on) onSince = Date.now();
+                    onSince = 0;
                     register();
+                    recheck(true);
                 }
+                // warm() counts from the moment captures may start
+                onClearedChanged: if (cleared && onSince === 0) onSince = Date.now()
                 Component.onCompleted: {
                     if (polling) start();
-                    if (on) onSince = Date.now();
                     register();
+                    recheck(true);
                 }
                 Component.onDestruction: if (dropScreen !== "") Gate.setDrop(dropScreen, dropId, false)
                 function register() {
@@ -257,7 +279,7 @@ Item {
 
                 // the picture is warm: every window behind has had a frame (or gave up), or a second went by
                 function warm() {
-                    if (Date.now() - onSince > 1000) return true;
+                    if (onSince > 0 && Date.now() - onSince > 1000) return true;
                     for (let i = 0; i < rep.count; i++) {
                         const it = rep.itemAt(i);
                         if (it && it.visible && !it.cap.hasContent && !it.cap.keepValid && !it.cap.dead) return false;
@@ -422,7 +444,15 @@ Item {
                 Timer { id: pulseLater; interval: 1; onTriggered: wins.pulse() }
                 function pulse() {
                     if (!on || paused) return;
-                    if (dropId === "" && bd.screen && Gate.dropActive(bd.screen.name)) return;
+                    if (dropId === "" && bd.screen && Gate.dropActive(bd.screen.name)) {
+                        dropWait = true;
+                        return;
+                    }
+                    if (dropWait) {
+                        dropWait = false;
+                        recheck(true);
+                        return;
+                    }
                     const now = Date.now();
                     for (let i = 0; i < rep.count; i++) {
                         const it = rep.itemAt(i);

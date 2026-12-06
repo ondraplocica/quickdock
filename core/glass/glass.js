@@ -60,3 +60,17 @@ function liveGlassAvailable(opt, anims) {
     }
     return animates(["windowsOut", "windows", "global"]) && animates(["fadeOut", "fade", "global"]);
 }
+
+// The answer of `hyprctl -j --batch "getoption animations:enabled; animations"`: the option object, then the animation
+// list, one after the other. true / false from liveGlassAvailable, or null when the answer is not JSON at all (hyprctl
+// timed out while Hyprland was busy): the caller keeps what it knew and asks again.
+function parseLiveCheck(text) {
+    if (typeof text !== "string") return null;
+    const end = text.indexOf("}");
+    if (end < 0) return null;
+    try {
+        return liveGlassAvailable(JSON.parse(text.slice(0, end + 1)), JSON.parse(text.slice(end + 1)));
+    } catch (e) {
+        return null;
+    }
+}
