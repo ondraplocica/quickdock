@@ -28,6 +28,9 @@ Cut taglines, helper text and secondary labels. If a screen needs them to make s
   `Stepper`, `Segmented`. Colours come from `Theme` / `QsStyle`, which derive from `Themes` (presets + user themes).
 - Helpers: `scripts/extensions.py` (widget list / customise / create) and `scripts/accounts.py` (sign-ins and
   credentials), run through `core/Job.qml`.
+- Open apps, files, URLs, user commands and `wl-copy` with `Dock.launch(cmd)` / `Dock.launchEntry(entry)`, never
+  `Quickshell.execDetached` or `entry.execute()`. Those stay inside `quickdock.service`, and a dock restart then kills
+  the app.
 - Secrets go on stdin as one JSON line (`Job`), never in argv. Credential files are
   `~/.config/quickdock/credentials/<name>.json`, mode 0600.
 - Widgets: `widgets/<id>/{manifest.json,Widget.qml}`; see `docs/WRITING_WIDGETS.md`.

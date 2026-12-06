@@ -24,7 +24,7 @@ Tile {
     onClicked: toggle()
 
     function flash(t) { msg = t; msgTimer.restart(); }
-    function copy(text) { Quickshell.execDetached(["wl-copy", text]); flash("Copied " + text); }
+    function copy(text) { Dock.launch(["wl-copy", text]); flash("Copied " + text); }
     function mutate(args) {
         if (!operator) { flash("Needs one-time setup (see above)"); return; }
         if (act.running) return;

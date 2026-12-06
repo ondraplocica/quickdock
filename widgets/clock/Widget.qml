@@ -280,7 +280,7 @@ Tile {
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: useClip.running = true } }
                         Rectangle { height: 32; width: 90; radius: 16; color: Qt.rgba(1, 1, 1, 0.09)
                             Text { anchors.centerIn: parent; text: "Open settings"; color: Theme.text; font.family: Theme.font; font.pixelSize: 11 }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["xdg-open", "https://calendar.google.com/calendar/u/0/r/settings"]) } }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Dock.launch(["xdg-open", "https://calendar.google.com/calendar/u/0/r/settings"]) } }
                     }
                     Text { visible: w.calMsg === "not-ical" || w.calMsg === "no-clipboard"; color: Theme.bad; font.family: Theme.font; font.pixelSize: 11
                         text: w.calMsg === "not-ical" ? "That doesn't look like an https calendar link (.ics)." : "Nothing to read from the clipboard." }

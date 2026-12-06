@@ -104,9 +104,9 @@ Item {
                 // your own OAuth client (Desktop app), so nothing goes through a third party
                 Row { visible: !pg.st.google.client || pg.showClient; spacing: 8
                     PillButton { small: true; icon: "open_in_new"; text: "Cloud Console"
-                        onClicked: Quickshell.execDetached(["xdg-open", "https://console.cloud.google.com/apis/credentials"]) }
+                        onClicked: Dock.launch(["xdg-open", "https://console.cloud.google.com/apis/credentials"]) }
                     PillButton { small: true; icon: "menu_book"; text: "Setup guide"
-                        onClicked: Quickshell.execDetached(["xdg-open", Dock.repoDir + "/widgets/tasks/README.md"]) } }
+                        onClicked: Dock.launch(["xdg-open", Dock.repoDir + "/widgets/tasks/README.md"]) } }
                 TextBox { id: clientBox; visible: !pg.st.google.client || pg.showClient; width: parent.width; height: 110; hint: "OAuth client JSON" }
                 Row { spacing: 8
                     PillButton { visible: !pg.st.google.client || pg.showClient; primary: true; icon: "save"; text: "Save"; enabled: clientBox.text.trim() !== ""
@@ -160,7 +160,7 @@ Item {
                         text: !pg.gh ? "" : (!pg.gh.installed ? "gh not installed" : (pg.gh.loggedIn ? (pg.gh.user || "Signed in") : "Signed out")) }
                     // `gh auth login` is interactive, so it runs in your terminal
                     PillButton { visible: !!pg.gh && pg.gh.installed && !pg.gh.loggedIn; small: true; icon: "content_copy"; text: "Copy gh auth login"
-                        onClicked: Quickshell.execDetached(["wl-copy", "gh auth login"]) }
+                        onClicked: Dock.launch(["wl-copy", "gh auth login"]) }
                     PillButton { visible: !!pg.gh && pg.gh.installed && !pg.gh.loggedIn; small: true; icon: "refresh"; text: "Check again"
                         onClicked: { pg.gh = null; pg.run(["gh-status"], null, o => pg.gh = o); } } }
             }
@@ -183,7 +183,7 @@ Item {
                             textFormat: Text.PlainText; text: modelData.name; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium }
                         Row { id: acts; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                             PillButton { small: true; icon: "terminal"; text: "Copy command"      // the `accounts.py get` line for a widget script
-                                onClicked: Quickshell.execDetached(["wl-copy", pg.usage(modelData.name, modelData.fields.indexOf("token") >= 0 ? "" : modelData.fields[0])]) }
+                                onClicked: Dock.launch(["wl-copy", pg.usage(modelData.name, modelData.fields.indexOf("token") >= 0 ? "" : modelData.fields[0])]) }
                             PillButton { small: true; icon: "edit"; text: "Edit"; onClicked: pg.startEdit(modelData.name) }
                             PillButton { small: true; danger: true; icon: "delete"; text: pg.confirmDelete === modelData.name ? "Confirm" : ""
                                 onClicked: { if (pg.confirmDelete !== modelData.name) { pg.confirmDelete = modelData.name; return; }

@@ -166,6 +166,14 @@ For anything longer than a one-liner, put a script next to the widget (`widgets/
 `String(Qt.resolvedUrl("helper.py")).replace("file://", "")`. Keep helpers read-only and have them print JSON.
 Several bundled widgets (`clock`, `syncthing`, `tasks`) do exactly this and are good references.
 
+### Opening apps, files and links
+
+Start anything the user opens with `Dock.launch(["xdg-open", path])`, or `Dock.launchEntry(entry)` for a desktop
+entry, not `Quickshell.execDetached` or `entry.execute()`. The dock runs as a systemd service, and restarting it stops
+every process the dock started, including apps. `Dock.launch` puts each one in its own scope, so it keeps running.
+Use it for `wl-copy` too, which stays alive to hold the clipboard. Short helper calls (`notify-send`, `hyprctl`) can
+stay on `Quickshell.execDetached`.
+
 ## Settings
 
 Each widget owns one block in `config/dock.json`:

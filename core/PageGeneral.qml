@@ -74,6 +74,10 @@ Item {
                         onPlus: pg.save({ sideMargin: Math.min(400, Dock.sideMargin + 2) }) } }
                 SetRow { label: "Reserve space"
                     Toggle { checked: !!Dock.cfg.reserveSpace; onToggled: v => pg.save({ reserveSpace: v }) } }
+                SetRow { label: "Window distance"; visible: !!Dock.cfg.reserveSpace
+                    Step { valueText: Dock.appGap + " px"
+                        onMinus: pg.save({ appGap: Math.max(0, Dock.appGap - 2) })
+                        onPlus: pg.save({ appGap: Math.min(200, Dock.appGap + 2) }) } }
             }
 
             SetCard {
@@ -124,9 +128,9 @@ Item {
                 SetRow { label: Dock.userConfig ? "config/dock.json" : "config/dock.default.json"
                     Row { spacing: 8
                         PillButton { small: true; icon: "description"; text: "Open"; enabled: Dock.userConfig     // never hand-edit the tracked defaults
-                            onClicked: Quickshell.execDetached(["xdg-open", Dock.configPath]) }
+                            onClicked: Dock.launch(["xdg-open", Dock.configPath]) }
                         PillButton { small: true; icon: "folder_open"; text: "Folder"
-                            onClicked: Quickshell.execDetached(["xdg-open", Dock.repoDir + "/config"]) } } }
+                            onClicked: Dock.launch(["xdg-open", Dock.repoDir + "/config"]) } } }
             }
         }
     }

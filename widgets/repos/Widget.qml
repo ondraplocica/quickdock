@@ -30,8 +30,8 @@ Tile {
     function fetchAll() { if (fe.running || st.running) return; busy = true; fe.running = true; }
     function pretty(p) { return p.indexOf(home) === 0 ? "~" + p.slice(home.length) : p; }
     function openRepo(path) {
-        if (Array.isArray(config.open) && config.open.length) Quickshell.execDetached(config.open.map(a => String(a).split("{path}").join(path)));
-        else Quickshell.execDetached(["xdg-open", path]);
+        if (Array.isArray(config.open) && config.open.length) Dock.launch(config.open.map(a => String(a).split("{path}").join(path)));
+        else Dock.launch(["xdg-open", path]);
     }
 
     Timer { interval: 180000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.refresh() }

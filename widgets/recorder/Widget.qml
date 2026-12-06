@@ -44,7 +44,7 @@ Tile {
     }
     function stopRec() { if (act.running) return; act.args = ["stop"]; act.kind = "stop"; act.running = true; }
     function pollNow() { if (!stat.running) stat.running = true; }
-    function openFolder() { Quickshell.execDetached(["xdg-open", dir]); }
+    function openFolder() { Dock.launch(["xdg-open", dir]); }
 
     Timer { id: startDelay; interval: 350; onTriggered: act.running = true }     // let the dropdown close before capturing
     Timer { interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.pollNow() }
@@ -150,7 +150,7 @@ Tile {
                             Text { width: parent.width; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: rr.fileName; color: Theme.text; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
                             Text { text: (rr.fileSize >= 1048576 ? (rr.fileSize / 1048576).toFixed(1) + " MB" : Math.round(rr.fileSize / 1024) + " kB") + " · " + Qt.formatDateTime(rr.fileModified, "d MMM HH:mm")
                                 color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10 } }
-                        MouseArea { id: rm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["xdg-open", rr.filePath]) }
+                        MouseArea { id: rm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Dock.launch(["xdg-open", rr.filePath]) }
                     } }
             }
         }

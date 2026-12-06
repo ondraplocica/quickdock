@@ -22,7 +22,7 @@ Tile {
     function toggle() { pop.open = !pop.open; if (pop.open) poll.running = true; }
     function action(arg) { toggle(); }
     onClicked: toggle()
-    function openGui() { if (ok && st.gui) Quickshell.execDetached(["xdg-open", st.gui]); }
+    function openGui() { if (ok && st.gui) Dock.launch(["xdg-open", st.gui]); }
     function ago(iso) {
         if (!iso || iso.indexOf("0001") === 0) return "never";
         const s = (Date.now() - new Date(iso).getTime()) / 1000;

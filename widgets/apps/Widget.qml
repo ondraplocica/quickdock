@@ -72,7 +72,7 @@ Tile {
         if (on && pinned.indexOf(id) >= 0) setPinned(id, false);
     }
     function activate(app) {
-        if (app.wins.length === 0) { app.entry.execute(); return false; }
+        if (app.wins.length === 0) { Dock.launchEntry(app.entry); return false; }
         const i = app.wins.findIndex(t => t.activated);
         const t = app.wins[(i + 1) % app.wins.length];     // click again to cycle windows
         t.minimized = false;
@@ -146,7 +146,7 @@ Tile {
                     }
                     onClicked: m => {
                         if (m.button === Qt.RightButton) { w.menuApp = modelData; menuAnchor.x = app.mapToItem(w, app.width / 2, 0).x; menu.open = !menu.open; }
-                        else if (m.button === Qt.MiddleButton) { modelData.entry.execute(); app.bouncing = true; bounceStop.restart(); }
+                        else if (m.button === Qt.MiddleButton) { Dock.launchEntry(modelData.entry); app.bouncing = true; bounceStop.restart(); }
                         else if (!w.activate(modelData)) { app.bouncing = true; bounceStop.restart(); }
                     }
                 }
@@ -210,7 +210,7 @@ Tile {
                     MouseArea { id: mm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             const a = w.menuApp; menu.open = false;
-                            if (modelData.a === "new") a.entry.execute();
+                            if (modelData.a === "new") Dock.launchEntry(a.entry);
                             else if (modelData.a === "close") a.wins.forEach(t => t.close());
                             else if (modelData.a === "hide") w.setHidden(a.id, true);
                             else w.setPinned(a.id, !a.pinned);
@@ -246,7 +246,7 @@ Tile {
                     anchors { left: parent.left; leftMargin: 36; right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
                     color: Theme.text; font.family: Theme.font; font.pixelSize: 13; clip: true
                     onTextChanged: w.query = text
-                    onAccepted: { const r = picker.results[0]; if (r) { r.execute(); picker.open = false; } }
+                    onAccepted: { const r = picker.results[0]; if (r) { Dock.launchEntry(r); picker.open = false; } }
                     Text { visible: !searchField.text; text: "Search apps"; color: Theme.textDim; font: searchField.font; anchors.verticalCenter: parent.verticalCenter }
                 }
             }
@@ -283,7 +283,7 @@ Tile {
                     }
                     MouseArea { id: rm; anchors { left: parent.left; top: parent.top; bottom: parent.bottom; right: hideBtn.left }
                         hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { modelData.execute(); picker.open = false; } }
+                        onClicked: { Dock.launchEntry(modelData); picker.open = false; } }
                 }
             }
             Rectangle {   // show / hide the hidden apps

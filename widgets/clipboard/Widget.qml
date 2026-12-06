@@ -10,7 +10,7 @@ Tile {
     property string query: ""
     function toggle() { if (!pop.open) { loader.running = true; q.text = ""; } pop.open = !pop.open; if (pop.open) q.forceActiveFocus(); }
     onClicked: toggle()
-    function copy(id) { Quickshell.execDetached(["sh", "-c", "cliphist decode " + id + " | wl-copy"]); pop.open = false; }
+    function copy(id) { Dock.launch(["sh", "-c", "cliphist decode " + id + " | wl-copy"]); pop.open = false; }
     function del(id) { Quickshell.execDetached(["sh", "-c", "cliphist list | grep -m1 '^" + id + "\t' | cliphist delete"]); loader.running = true; }
     readonly property var shown: {
         const s = query.trim().toLowerCase();
