@@ -13,7 +13,8 @@ spring motion, Material You colours and a translucent "blur behind" look.
 * 37 ready-made widgets: workspaces, app launcher, clock + calendar, weather, now playing, system stats, tray,
   network speed, clipboard history, notes, notification bell with separate This PC / Phone tabs, a quick-settings
   panel with sliders and toggles, and more.
-* Everything is configurable from the UI (drag widgets around in the builder) or one JSON file.
+* One settings window for everything: layout, the bar and quick-settings builders, themes, every widget's settings,
+  and accounts / credentials. Or edit one JSON file.
 * Writing your own widget is two files: see [docs/WRITING_WIDGETS.md](docs/WRITING_WIDGETS.md).
 
 > **Status:** This is a personal project made public as I had trouble finding what suited me. Bug reports welcome! :)
@@ -52,10 +53,29 @@ layerrule = ignore_alpha 0.1, match:namespace ^quickdock$
 layerrule = blur_popups on, match:namespace ^quickdock$
 ```
 
-Then lower **Dropdown opacity** in the settings (gear on the quick-settings panel). Blur only shows where the
+Then lower **Dropdown opacity** in Settings → General (the gear on the quick-settings panel). Blur only shows where the
 surface is translucent; the floor is 30%.
 
 ## Configure
+
+Open **Settings** with the gear on the quick-settings panel, or:
+
+```bash
+quickshell ipc -p ~/quickdock call dock config            # or: config theme / config weather (a widget's settings)
+scripts/open-builder.sh [page]                           # standalone window, works even if the dock is not running
+```
+
+| page | |
+|---|---|
+| General | monitor, position, width, layout, style, corners, scales, opacities, margins |
+| Bar | drag widgets between the left / centre / right zones (a draft: Apply updates the bar) |
+| Quick settings | modules and tiles of the quick-settings panel, your own shortcut tiles (draft + Apply) |
+| Theme | Material You (live from DankMaterialShell), presets (Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, Rosé Pine, …), your own themes with a colour editor, import / export as JSON, accent override |
+| Extensions | every widget, built-in or yours: its settings, add / remove from the bar, extra copies (`folder:work`), *Customise* (an editable copy in `~/.config/quickdock/widgets`), *New extension*, open its files |
+| Accounts | Google (OAuth client + sign-in), Home Assistant (URL + token, test), GitHub (`gh` login status), and **your own credentials** for your own widgets |
+
+Credentials are stored in `~/.config/quickdock` with mode 0600 and are passed to the helper on stdin, never on a
+command line. See [docs/WRITING_WIDGETS.md](docs/WRITING_WIDGETS.md#credentials) for reading one from a widget.
 
 `config/dock.json` is **yours**: it is created the first time you change a setting and is git-ignored, so
 `git pull` never overwrites it. Until then the shipped `config/dock.default.json` is used. Edits to the file apply
@@ -69,20 +89,22 @@ live. The most useful keys:
 | `dropdownScale` | `0.7` to `1.8` | scales the dropdowns |
 | `opacity` | `0.1` to `1` | bar fill opacity |
 | `panelOpacity` | `0.3` to `1` | dropdown / quick-settings opacity (lower = more blur behind) |
-| `accent` | colour | accent colour |
+| `theme` | `"auto"`, a preset id, `"user:<id>"` | colours; `"auto"` = DankMaterialShell's palette (Lavender without DMS) |
+| `customThemes` | object | your themes: `{ "<id>": { "name", "tint", "colors": { "primary": "#…", … } } }` (made in Settings → Theme) |
+| `accent` | colour or `""` | overrides the theme's primary colour (`""` follows the theme) |
 | `style` | `"bar"` / `"segments"` / `"pills"` | one shared background / one per segment / one per widget |
 | `layout` | `"compact"` / `"sections"` | one centred dock, or a full-width bar with left / centre / right zones |
 | `fullWidth`, `margin`, `spacing`, `squareCorners`, `reserveSpace` | | geometry; `reserveSpace` makes windows stop at the dock |
 | `widgets` | list of ids | order of widgets; `"|"` starts a new segment, `"@left"` / `"@center"` / `"@right"` start a zone |
 | `widgetConfig` | object | per-widget settings, keyed by widget id (`"folder:work"` for a second copy) |
 
-The easiest way to rearrange things is the **bar builder**: `quickshell ipc -p ~/quickdock call dock builder`
-(or `scripts/open-builder.sh`). The quick-settings panel has its own builder behind the pencil.
+Most changes apply live. Adding a new or customised extension needs a restart (below).
 
 ### Restarting
 
 Hot reload is off on purpose: on Hyprland 0.55 a reload while a dropdown is open can crash the compositor. Close the
-dropdowns, then `systemctl --user restart quickdock`.
+dropdowns, then `systemctl --user restart quickdock`, or use *Restart dock* at the bottom of the settings sidebar. The
+button appears when the dock runs as that service, and it closes the dropdowns first.
 
 ## Widgets
 
@@ -151,9 +173,9 @@ Keep private widgets out of the repo with `scripts/new-widget.sh <id>`: they liv
 |---|---|
 | `shell.qml` | Layer-shell window, loads the widgets listed in the config |
 | `config/dock.default.json` | shipped defaults; your settings go in `config/dock.json` (git-ignored) |
-| `core/` | `Theme` (tokens), `Dock` (live config), `Tile`, `Popover`, `Quick` (quick tiles), `QsStyle` (Material surface), controls |
+| `core/` | `Theme` (tokens), `Themes` (palettes), `Dock` (live config), `Tile`, `Popover`, `Quick` (quick tiles), `QsStyle` (Material surface), `Settings` + `Page*` (the settings window), controls |
 | `widgets/<id>/` | one folder per widget: `manifest.json` + `Widget.qml` |
-| `scripts/` | installer, widget scaffolder, builder launcher, window placement helper, Google OAuth helper |
+| `scripts/` | installer, widget scaffolder, settings launcher, `accounts.py` (credentials), `extensions.py` (customise / create widgets), window placement helper, Google OAuth helper |
 
 ## Known limitations
 

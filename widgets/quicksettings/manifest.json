@@ -1,1 +1,10 @@
-{ "id": "quicksettings", "name": "Quick Settings", "description": "Control-center popover: volume, brightness, network, Bluetooth, audio devices, night/dark mode, VPN (Tailscale), keep awake, plus dock settings page", "version": "0.1.0" }
+{
+  "id": "quicksettings",
+  "name": "Quick Settings",
+  "description": "Control-center popover: volume, brightness, network, Bluetooth, audio devices, night/dark mode, VPN (Tailscale), keep awake; the gear opens the settings window",
+  "version": "0.1.0",
+  "icon": "tune",
+  "options": [
+    {"key": "avatar", "type": "path", "label": "Avatar image", "default": "", "placeholder": "AccountsService picture"}
+  ]
+}

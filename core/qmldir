@@ -11,10 +11,23 @@ Segmented 1.0 Segmented.qml
 Stepper 1.0 Stepper.qml
 MacSlider 1.0 MacSlider.qml
 singleton Quick 1.0 Quick.qml
-Builder 1.0 Builder.qml
 singleton QsLayout 1.0 QsLayout.qml
-QsBuilder 1.0 QsBuilder.qml
 singleton Notifs 1.0 Notifs.qml
 singleton QsStyle 1.0 QsStyle.qml
 singleton UserWidgets 1.0 UserWidgets.qml
 DirModel 1.0 DirModel.qml
+singleton Themes 1.0 Themes.qml
+Settings 1.0 Settings.qml
+PageGeneral 1.0 PageGeneral.qml
+PageBar 1.0 PageBar.qml
+PageQuick 1.0 PageQuick.qml
+PageTheme 1.0 PageTheme.qml
+PageExtensions 1.0 PageExtensions.qml
+PageAccounts 1.0 PageAccounts.qml
+Field 1.0 Field.qml
+TextBox 1.0 TextBox.qml
+PillButton 1.0 PillButton.qml
+Toggle 1.0 Toggle.qml
+SetCard 1.0 SetCard.qml
+SetRow 1.0 SetRow.qml
+Job 1.0 Job.qml

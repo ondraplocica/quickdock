@@ -2,23 +2,19 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Interactive bar builder: a normal (floating) window, NOT a layer surface.
+// Settings -> Bar: the interactive bar builder.
 //  - three zones (left / centre / right), each a row of segments, each segment a row of widget chips
-//  - drag a chip (or a palette card) onto a gap to place it; drop it on the palette to remove it
+//  - drag a chip (or a shelf card) onto a gap to place it; drop it on the shelf to remove it
+//  - click a chip to open that widget's settings on the Extensions page
 //  - edits are a draft; "Apply" writes dock.json once (closing dropdowns first), "Revert" reloads the live bar
-//  Open with:  quickshell -p ~/quickdock ipc call dock builder   (or the button on the quick-settings Dock page)
-FloatingWindow {
+//  Open with:  quickshell -p ~/quickdock ipc call dock builder
+Item {
     id: win
-    title: "Dock builder"
-    implicitWidth: 1180; implicitHeight: 800
-    minimumSize: Qt.size(1180, 800); maximumSize: Qt.size(1180, 800)    // fixed size => Hyprland floats + centres it
-    color: "#121317"
+    property var host: null                 // the settings window (shared manifests, navigation)
 
     // ---------------- data ----------------
     property var zones: ({ left: [], center: [], right: [] })     // zone -> array of segments (arrays of widget ids)
-    property string position: "bottom"
-    property string style: "bar"
-    property var manifests: ({})                                   // id -> {name, description}
+    readonly property var manifests: host ? host.manifests : ({})    // id -> manifest (+ source, hasSettings)
     property bool dirty: false
     property string status: ""
     readonly property var zoneNames: [ { k: "left", l: "Left" }, { k: "center", l: "Centre" }, { k: "right", l: "Right" } ]
@@ -33,7 +29,7 @@ FloatingWindow {
         peripherals: "mouse", nextevent: "event_upcoming", privacy: "mic", quickconvert: "currency_exchange",
         tailscale: "lan", syncthing: "sync" })
     function baseId(id) { return id.split(":")[0]; }
-    function iconFor(id) { return icons[baseId(id)] || "widgets"; }
+    function iconFor(id) { const m = manifests[baseId(id)]; return (m && m.icon) || icons[baseId(id)] || "widgets"; }
     function nameFor(id) {
         const m = manifests[baseId(id)], suffix = id.indexOf(":") >= 0 ? " · " + id.split(":").slice(1).join(":") : "";
         return (m && m.name ? m.name : baseId(id)) + suffix;
@@ -63,7 +59,7 @@ FloatingWindow {
     }
     function placed() { const s = {}; zoneNames.forEach(zn => (zones[zn.k] || []).forEach(seg => seg.forEach(id => s[id] = true))); return s; }
     function available() {
-        const have = placed(), ids = Object.keys(manifests).filter(i => i !== "qtile" && !have[i]);
+        const have = placed(), ids = Object.keys(manifests).filter(i => i !== "qtile" && i !== "example" && !have[i]);
         ids.sort((a, b) => nameFor(a).localeCompare(nameFor(b)));
         return ids;
     }
@@ -96,12 +92,11 @@ FloatingWindow {
         const segs = zones.center, last = segs.length ? segs.length - 1 : 0;
         place(id, { zone: "center", seg: last, idx: segs.length ? segs[last].length : 0, newSeg: segs.length === 0 });
     }
-    function setZones(z) { zones = z; dirty = true; status = ""; if (selected && !placed()[selected]) selected = ""; }
+    function setZones(z) { zones = z; dirty = true; status = ""; }
 
     // ---------------- load / apply / revert ----------------
     function revert() {
         zones = parse(Dock.cfg.widgets || []);
-        position = Dock.position; style = Dock.style;
         dirty = false; status = "";
     }
     function apply() {
@@ -111,27 +106,16 @@ FloatingWindow {
     }
     Timer { id: applyTimer; interval: 450
         onTriggered: {
-            Dock.save({ widgets: win.flatten(win.zones), layout: "sections", position: win.position, style: win.style });
+            Dock.save({ widgets: win.flatten(win.zones), layout: "sections" });
             win.dirty = false; win.status = "Applied to the bar";
         } }
     Component.onCompleted: revert()
-    onVisibleChanged: if (visible) { manifestProc.running = true; revert(); }
-
-    Process {
-        id: manifestProc
-        command: ["python3", "-I", "-c", "import json,glob,sys\nout={}\nfor d in sys.argv[1:]:\n    for f in sorted(glob.glob(d+'/*/manifest.json')):\n        try:\n            m=json.load(open(f)); out[m['id']]=m\n        except Exception: pass\nprint(json.dumps(list(out.values())))",
-                  String(Qt.resolvedUrl("../widgets")).replace("file://", ""), UserWidgets.dir]
-        stdout: StdioCollector { onStreamFinished: {
-            try {
-                const m = {}; JSON.parse(text).forEach(x => { if (x && x.id) m[x.id] = x; });
-                win.manifests = m;
-            } catch (e) { console.warn("builder: manifests", e); }
-        } }
-    }
+    onVisibleChanged: if (visible && !dirty) revert()
+    // the live widget list changed elsewhere (Extensions page, a hand edit): follow it unless you have unsaved edits
+    Connections { target: Dock; function onCfgChanged() { if (!win.dirty) win.revert(); } }
 
     // ---------------- drag & drop ----------------
-    property string selected: ""           // a widget on the bar whose settings are shown in the shelf area
-    function hasSettings(id) { const m = manifests[baseId(id)]; return !!(m && m.settings); }
+    function hasSettings(id) { const m = manifests[baseId(id)]; return !!(m && (m.settings || m.options)); }
     property string dragId: ""
     property bool dragging: false
     function startDrag(id, item, mx, my) {
@@ -154,8 +138,8 @@ FloatingWindow {
         property string wid: ""
         property bool inBar: true
         width: 74; height: 62; radius: 14
-        color: ma.containsMouse && !win.dragging ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
-        border.width: 1; border.color: win.dragId === wid || (inBar && win.selected === wid) ? Theme.accent : Theme.hairline
+        color: ma.containsMouse && !win.dragging ? Theme.cardHover : Theme.control
+        border.width: 1; border.color: win.dragId === wid ? Theme.accent : Theme.hairline
         opacity: win.dragging && win.dragId === wid ? 0.35 : 1
         Behavior on color { ColorAnimation { duration: 120 } }
         Column { anchors.centerIn: parent; spacing: 3; width: parent.width - 8
@@ -171,15 +155,15 @@ FloatingWindow {
                 if (!moved && Math.hypot(m.x - sx, m.y - sy) > 14) { moved = true; win.startDrag(chip.wid, ma, m.x, m.y); }
                 else if (moved) win.moveDrag(ma, m.x, m.y);
             }
-            onReleased: { if (moved) win.endDrag(); else if (chip.inBar) win.selected = (win.selected === chip.wid ? "" : chip.wid); else win.addDefault(chip.wid); }
+            onReleased: { if (moved) win.endDrag(); else if (chip.inBar) { if (win.host) win.host.go("extensions", chip.wid); } else win.addDefault(chip.wid); }
         }
-        // this widget has settings (click it to edit them below)
+        // this widget has settings (click it to open them on the Extensions page)
         Icon { visible: chip.inBar && win.hasSettings(chip.wid); x: 6; y: 4; name: "tune"; size: 12; color: Theme.accent }
         // remove (bar chips only)
         Rectangle {
             visible: chip.inBar && ma.containsMouse && !win.dragging
             width: 18; height: 18; radius: 9; x: parent.width - 14; y: -4
-            color: xma.containsMouse ? Theme.bad : "#2a2c33"; border.width: 1; border.color: Theme.hairlineHover
+            color: xma.containsMouse ? Theme.bad : Theme.windowBg; border.width: 1; border.color: Theme.hairlineHover
             Icon { anchors.centerIn: parent; name: "close"; size: 12; color: Theme.text }
             MouseArea { id: xma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: win.remove(chip.wid) }
         }
@@ -199,43 +183,28 @@ FloatingWindow {
             color: Theme.accent; opacity: slot.containsDrag ? 1 : (win.dragging ? 0.28 : 0) }
     }
 
-    Item {
+    Flickable {
+      id: pageFlick
+      anchors.fill: parent
+      contentHeight: root.height; clip: true; boundsBehavior: Flickable.StopAtBounds
+      interactive: !win.dragging
+      Item {
         id: root
-        anchors.fill: parent
+        width: pageFlick.width
+        height: Math.max(pageFlick.height, shelf.y + 230 + 24)     // a very full bar pushes the shelf down; the page scrolls
 
         // header
-        Item { id: header; x: 28; y: 20; width: parent.width - 56; height: 44
-            Column { anchors.verticalCenter: parent.verticalCenter
-                Text { text: "Bar builder"; color: Theme.text; font.family: Theme.font; font.pixelSize: 20; font.weight: Font.DemiBold }
-                Text { text: "Drag widgets between gaps. Click one for its settings. Drop on the shelf to remove. Apply to update the live bar."
-                    color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 } }
+        Item { id: header; x: 28; y: 24; width: parent.width - 56; height: 48
+            Text { anchors.verticalCenter: parent.verticalCenter; text: "Bar"; color: Theme.text; font.family: Theme.font; font.pixelSize: 22; font.weight: Font.DemiBold }
             Row { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 10
                 Text { anchors.verticalCenter: parent.verticalCenter; text: win.status; color: Theme.good; font.family: Theme.font; font.pixelSize: 12 }
-                Rectangle { width: 86; height: 36; radius: 18; color: rma.containsMouse ? Theme.tileFillHover : Qt.rgba(1, 1, 1, 0.07); opacity: win.dirty ? 1 : 0.5
-                    Text { anchors.centerIn: parent; text: "Revert"; color: Theme.text; font.family: Theme.font; font.pixelSize: 13 }
-                    MouseArea { id: rma; anchors.fill: parent; hoverEnabled: true; enabled: win.dirty; cursorShape: Qt.PointingHandCursor; onClicked: win.revert() } }
-                Rectangle { width: 96; height: 36; radius: 18; color: Theme.accent; opacity: win.dirty ? 1 : 0.45
-                    Text { anchors.centerIn: parent; text: "Apply"; color: "#101218"; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
-                    MouseArea { anchors.fill: parent; enabled: win.dirty; cursorShape: Qt.PointingHandCursor; onClicked: win.apply() } }
+                PillButton { text: "Revert"; enabled: win.dirty; onClicked: win.revert() }
+                PillButton { text: "Apply"; primary: true; enabled: win.dirty; onClicked: win.apply() }
             }
         }
 
-        // look: position + style
-        Row { id: looks; x: 28; y: 78; spacing: 22
-            Row { spacing: 8
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "Position"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Segmented { itemWidth: 84; current: win.position
-                    options: [ { l: "Top", v: "top", i: "vertical_align_top" }, { l: "Bottom", v: "bottom", i: "vertical_align_bottom" } ]
-                    onPicked: v => { win.position = v; win.dirty = true; } } }
-            Row { spacing: 8
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "Style"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Segmented { itemWidth: 96; current: win.style
-                    options: [ { l: "Bar", v: "bar", i: "dock_to_bottom" }, { l: "Segments", v: "segments", i: "view_agenda" }, { l: "Pills", v: "pills", i: "pill" } ]
-                    onPicked: v => { win.style = v; win.dirty = true; } } }
-        }
-
         // the bar: three zones
-        Column { id: bar; x: 28; y: 128; width: parent.width - 56; spacing: 10
+        Column { id: bar; x: 28; y: 92; width: parent.width - 56; spacing: 10
             Repeater {
                 model: win.zoneNames
                 delegate: Rectangle {
@@ -243,7 +212,7 @@ FloatingWindow {
                     required property var modelData
                     readonly property var segs: win.zones[modelData.k] || []
                     width: bar.width; height: Math.max(94, flow.implicitHeight + 28); radius: 18
-                    color: Qt.rgba(0.05, 0.05, 0.07, 0.9); border.width: 1; border.color: Theme.hairline
+                    color: Themes.withAlpha(Themes.c("bar"), 0.9); border.width: 1; border.color: Theme.hairline
                     Text { x: 16; y: 8; text: zrow.modelData.l.toUpperCase(); color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
                     Flow {
                         id: flow
@@ -257,10 +226,11 @@ FloatingWindow {
                                 required property var modelData
                                 required property int index
                                 spacing: 0
-                                Rectangle {   // one segment
-                                    height: 62; radius: 16; color: Qt.rgba(1, 1, 1, 0.035); border.width: 1; border.color: Theme.hairline
-                                    width: inner.implicitWidth + 12
-                                    Row { id: inner; anchors.centerIn: parent; spacing: 0
+                                Rectangle {   // one segment (wraps onto more lines when it is wider than the zone)
+                                    readonly property real natural: 12 + segr.modelData.length * 86 + 10
+                                    height: Math.max(62, inner.implicitHeight); radius: 16; color: Theme.card; border.width: 1; border.color: Theme.hairline
+                                    width: Math.min(natural, flow.width - 56) + 12      // leaves room for the slots before and after it
+                                    Flow { id: inner; x: 6; width: parent.width - 12; anchors.verticalCenter: parent.verticalCenter; spacing: 0
                                         Slot { target: ({ zone: zrow.modelData.k, seg: segr.index, idx: 0, newSeg: false }) }
                                         Repeater {
                                             model: segr.modelData
@@ -280,7 +250,8 @@ FloatingWindow {
                         // empty zone: one big target
                         Slot { visible: zrow.segs.length === 0; vertical: true; width: 160; height: 62
                             target: ({ zone: zrow.modelData.k, seg: 0, idx: 0, newSeg: true })
-                            Text { anchors.centerIn: parent; text: "drop widgets here"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 } }
+                            Rectangle { anchors.fill: parent; radius: 14; color: "transparent"; border.width: 1; border.color: Theme.hairlineHover
+                                Icon { anchors.centerIn: parent; name: "add"; size: 20; color: Theme.textDim } } }
                     }
                 }
             }
@@ -289,81 +260,29 @@ FloatingWindow {
         // shelf: available widgets (also the remove target)
         DropArea {
             id: shelf
-            x: 28; y: parent.height - 262; width: parent.width - 56; height: 240
-            keys: win.selected === "" ? ["w"] : ["w-off"]      // refuse drops (no remove) while the settings panel is up; NOT `enabled`, which would also disable the panel inside
+            x: 28; y: bar.y + bar.height + 18; width: parent.width - 56; height: parent.height - y - 24
+            keys: ["w"]
             onDropped: drop => { drop.accept(); if (win.dragId) win.remove(win.dragId); }
-            Rectangle { anchors.fill: parent; radius: 18; color: shelf.containsDrag ? Qt.rgba(0.94, 0.33, 0.31, 0.14) : Qt.rgba(1, 1, 1, 0.04)
+            Rectangle { anchors.fill: parent; radius: 18; color: shelf.containsDrag ? Qt.rgba(0.94, 0.33, 0.31, 0.14) : Theme.card
                 border.width: 1; border.color: shelf.containsDrag ? Theme.bad : Theme.hairline
                 Behavior on color { ColorAnimation { duration: 120 } } }
-            Text { visible: win.selected === ""; x: 16; y: 10; text: shelf.containsDrag ? "RELEASE TO REMOVE FROM THE BAR" : "AVAILABLE WIDGETS · drag onto the bar, or click to add to the centre"
+            Text { x: 16; y: 10; text: shelf.containsDrag ? "REMOVE" : "AVAILABLE"
                 color: shelf.containsDrag ? Theme.bad : Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
             Flickable {
-                visible: win.selected === ""
                 x: 12; y: 32; width: parent.width - 24; height: parent.height - 42
                 contentHeight: shelfFlow.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
                 Flow { id: shelfFlow; width: parent.width; spacing: 10
-                    Repeater {
-                        model: win.available()
-                        delegate: Item {
-                            required property string modelData
-                            width: 128; height: 62
-                            Rectangle { anchors.fill: parent; radius: 14; color: pma.containsMouse && !win.dragging ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.07)
-                                border.width: 1; border.color: win.dragId === parent.parent.modelData ? Theme.accent : Theme.hairline
-                                opacity: win.dragging && win.dragId === parent.parent.modelData ? 0.35 : 1
-                                Row { anchors.fill: parent; anchors.margins: 10; spacing: 8
-                                    Icon { anchors.verticalCenter: parent.verticalCenter; name: win.iconFor(parent.parent.parent.modelData); size: 22 }
-                                    Column { anchors.verticalCenter: parent.verticalCenter; width: parent.width - 34
-                                        Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: win.nameFor(parent.parent.parent.parent.modelData)
-                                            color: Theme.text; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
-                                        Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText
-                                            text: (win.manifests[parent.parent.parent.parent.modelData] || {}).description || ""
-                                            color: Theme.textDim; font.family: Theme.font; font.pixelSize: 9 } } }
-                            }
-                            MouseArea {
-                                id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.OpenHandCursor
-                                property real sx: 0; property real sy: 0; property bool moved: false
-                                onPressed: m => { sx = m.x; sy = m.y; moved = false; }
-                                onPositionChanged: m => {
-                                    if (!pressed) return;
-                                    if (!moved && Math.hypot(m.x - sx, m.y - sy) > 14) { moved = true; win.startDrag(parent.modelData, pma, m.x, m.y); }
-                                    else if (moved) win.moveDrag(pma, m.x, m.y);
-                                }
-                                onReleased: { if (moved) win.endDrag(); else win.addDefault(parent.modelData); }
-                            }
-                        }
-                    }
+                    Repeater { model: win.available(); delegate: Chip { required property string modelData; wid: modelData; inBar: false } }
                 }
-            }
-            // ---- per-widget settings (replaces the shelf while a widget on the bar is selected) ----
-            Item {
-                id: sp
-                anchors.fill: parent
-                visible: win.selected !== ""
-                readonly property bool has: win.hasSettings(win.selected)
-                Row { x: 16; y: 10; spacing: 8; height: 26
-                    Icon { anchors.verticalCenter: parent.verticalCenter; name: win.selected ? win.iconFor(win.selected) : ""; size: 18; color: Theme.accent }
-                    Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: win.selected ? win.nameFor(win.selected) + " settings" : ""
-                        color: Theme.text; font.family: Theme.font; font.pixelSize: 14; font.weight: Font.DemiBold }
-                    Text { anchors.verticalCenter: parent.verticalCenter; visible: sp.has; text: "saved as you change them (no Apply needed)"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 } }
-                IconButton { anchors.right: parent.right; anchors.rightMargin: 10; y: 6; width: 30; height: 30; radius: 15; icon: "close"; onClicked: win.selected = "" }
-                Loader {
-                    id: sl
-                    x: 12; y: 44; width: parent.width - 24; height: parent.height - 52
-                    active: sp.visible && sp.has
-                    source: active ? UserWidgets.settingsSource(win.baseId(win.selected)) : ""
-                }
-                Binding { target: sl.item; property: "instanceId"; value: win.selected; when: sl.item !== null }
-                Text { visible: !sp.has; anchors.centerIn: parent; text: "This widget has no settings yet."; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 }
             }
         }
-
 
         // the dragged chip
         Rectangle {
             id: ghost
             visible: win.dragging
             width: 74; height: 62; radius: 14
-            color: Qt.rgba(0.54, 0.7, 1, 0.28); border.width: 2; border.color: Theme.accent
+            color: Themes.withAlpha(Theme.accent, 0.28); border.width: 2; border.color: Theme.accent
             z: 100
             Drag.active: win.dragging
             Drag.keys: ["w"]
@@ -374,4 +293,5 @@ FloatingWindow {
                     text: win.dragId ? win.nameFor(win.dragId) : ""; color: Theme.text; font.family: Theme.font; font.pixelSize: 10 } }
         }
     }
+  }
 }

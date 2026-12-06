@@ -1,1 +1,7 @@
-{ "id": "notifications", "name": "Notifications", "description": "Opens the DMS notification centre (dms ipc)", "version": "0.1.0" }
+{
+  "id": "notifications",
+  "name": "Notifications",
+  "description": "Opens the DMS notification centre (dms ipc)",
+  "version": "0.1.0",
+  "icon": "notifications"
+}

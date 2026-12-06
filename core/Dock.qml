@@ -33,8 +33,11 @@ Singleton {
     readonly property int popGap: Math.round(style === "pills" ? 0 : 8 * uiScale) + 8
 
     signal closeAll()      // popups listen and close themselves
-    signal openBuilder()   // shell.qml shows the bar-builder window
-    signal openQsBuilder() // shell.qml shows the quick-settings builder window
+    // shell.qml shows the settings window on `page`: general | bar | quick | theme | extensions | accounts
+    // ("" keeps the page it was on). `focus` selects something on that page (a widget id on the extensions page).
+    signal openSettings(string page, string focus)
+    function openBuilder() { openSettings("bar", ""); }
+    function openQsBuilder() { openSettings("quick", ""); }
 
     function save(patch) {
         const next = Object.assign({}, cfg, patch);
@@ -42,16 +45,40 @@ Singleton {
         userConfig = true;                // from now on config/dock.json is the source, not the shipped defaults
         file.setText(JSON.stringify(next, null, 2) + "\n");
     }
+    // Save a change that rebuilds widgets (the widget list, layout): tearing a widget down while its dropdown is mapped
+    // can crash Hyprland 0.55, so close every popup first and save a moment later. Patches queued meanwhile are merged.
+    property var _pending: null
+    function saveSafely(patch) {
+        _pending = Object.assign({}, _pending || {}, patch);
+        closeAll();
+        safeTimer.restart();
+    }
+    Timer { id: safeTimer; interval: 450; onTriggered: { const p = dock._pending; dock._pending = null; if (p) dock.save(p); } }
+    // Restart the systemd service (scripts/install.sh) so new or customised widgets load: close every popup first, as a
+    // restart with a dropdown mapped can crash Hyprland 0.55. `canRestart` is false when the dock runs without the service.
+    property bool canRestart: false
+    Process { running: true; command: ["systemctl", "--user", "is-active", "--quiet", "quickdock"]
+        onExited: code => dock.canRestart = code === 0 }
+    function restart() { closeAll(); restartTimer.restart(); }
+    Timer { id: restartTimer; interval: 800; onTriggered: Quickshell.execDetached(["systemctl", "--user", "restart", "quickdock"]) }
     // Merge into one widget's block of widgetConfig and save.
     function saveWidget(id, patch) {
         const wc = Object.assign({}, cfg.widgetConfig || {});
         wc[id] = Object.assign({}, wc[id] || {}, patch);
         save({ widgetConfig: wc });
     }
+    // Replace one widget's whole block (the raw JSON editor); an empty object removes the block.
+    function setWidgetConfig(id, obj) {
+        const wc = Object.assign({}, cfg.widgetConfig || {});
+        if (obj && typeof obj === "object" && Object.keys(obj).length) wc[id] = obj; else delete wc[id];
+        save({ widgetConfig: wc });
+    }
 
     // config/dock.json is YOUR config (git-ignored; created the first time you change a setting). Until it exists
     // the shipped defaults in config/dock.default.json are used.
     property bool userConfig: false
+    readonly property string repoDir: String(Qt.resolvedUrl("..")).replace("file://", "").replace(/\/$/, "")
+    readonly property string configPath: repoDir + "/config/dock.json"
     FileView {
         id: defaults
         path: Qt.resolvedUrl("../config/dock.default.json")

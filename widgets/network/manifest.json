@@ -1,1 +1,10 @@
-{ "id": "network", "name": "Network", "description": "Live download/upload speed with a sparkline; dropdown with a 60-second graph, peaks and totals. Interface = default route (override with widgetConfig.network.iface)", "version": "0.1.0" }
+{
+  "id": "network",
+  "name": "Network",
+  "description": "Live download/upload speed with a sparkline; dropdown with a 60-second graph, peaks and totals. Interface = default route (override with widgetConfig.network.iface)",
+  "version": "0.1.0",
+  "icon": "network_check",
+  "options": [
+    {"key": "iface", "type": "string", "label": "Interface", "default": "", "placeholder": "auto"}
+  ]
+}

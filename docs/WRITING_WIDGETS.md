@@ -4,7 +4,7 @@ A widget is a folder with two files. The dock finds it by its folder name, so th
 
 ```
 widgets/mywidget/
-  manifest.json     # name + description, shown in the bar builder
+  manifest.json     # name, icon and settings for the Settings window
   Widget.qml        # the tile (root type: Tile)
 ```
 
@@ -15,11 +15,12 @@ cp -r widgets/example widgets/mywidget
 # edit widgets/mywidget/manifest.json  -> set "id": "mywidget"
 ```
 
-Then add `"mywidget"` to `"widgets"` in `config/dock.json`, or open the bar builder and drag it onto the bar:
+Then add `"mywidget"` to `"widgets"` in `config/dock.json`, or open Settings → Extensions (*Add to bar*) or
+Settings → Bar and drag it onto the bar:
 
 ```bash
-quickshell ipc -p . call dock builder      # while the dock runs
-scripts/open-builder.sh                    # standalone window, works even if the line above does not
+quickshell ipc -p . call dock config bar   # while the dock runs
+scripts/open-builder.sh bar                # standalone window, works even if the line above does not
 ```
 
 Hot reload is **off** on purpose (a reload while a dropdown is open can crash Hyprland), so restart the dock to see
@@ -35,6 +36,9 @@ quickdock also loads widgets from your config folder:
 scripts/new-widget.sh mywidget "My Widget"      # creates ~/.config/quickdock/widgets/mywidget/ from the template
 ```
 
+(Settings → Extensions → *New extension* does the same. *Customise* on a built-in widget copies it there instead, so
+you can change it without touching the repo; *Back to the built-in one* moves your copy aside, it is never deleted.)
+
 ```
 ~/.config/quickdock/widgets/mywidget/
   manifest.json
@@ -42,8 +46,8 @@ scripts/new-widget.sh mywidget "My Widget"      # creates ~/.config/quickdock/wi
   Settings.qml        # optional
 ```
 
-Add `"mywidget"` to `"widgets"` in `config/dock.json` (or drag it in the bar builder) and restart the dock. They show up
-in the builder next to the built-in ones, and `git pull` never touches them. Two differences from a built-in widget:
+Add `"mywidget"` to `"widgets"` in `config/dock.json` (or use Settings) and restart the dock. They show up
+in Settings next to the built-in ones, and `git pull` never touches them. Two differences from a built-in widget:
 
 * import the shared types with **`import "root:/core"`** instead of `import "../../core"` (`root:/` is the dock's own folder;
   the scaffolder already does this for you);
@@ -55,14 +59,57 @@ in the builder next to the built-in ones, and `git pull` never touches them. Two
 ## manifest.json
 
 ```json
-{ "id": "mywidget", "name": "My Widget", "description": "One line", "version": "0.1.0" }
+{ "id": "mywidget", "name": "My Widget", "description": "One line", "version": "0.1.0", "icon": "rocket_launch",
+  "options": [
+    { "key": "url",      "type": "string", "label": "Server", "default": "http://localhost:8080" },
+    { "key": "interval", "type": "number", "label": "Refresh, seconds", "default": 60, "min": 5 },
+    { "key": "compact",  "type": "bool",   "label": "Compact tile" }
+  ] }
 ```
 
 | field | meaning |
 |---|---|
 | `id` | must equal the folder name |
-| `name`, `description` | shown in the builder |
-| `settings` | optional `true`: the builder then shows `widgets/mywidget/Settings.qml` when the widget is selected |
+| `name` | shown in Settings |
+| `description` | one line; Settings search matches it but never shows it |
+| `icon` | optional Material Symbols name for the settings window |
+| `options` | optional: Settings → Extensions builds a form from these, saved to `widgetConfig.<id>` (see below) |
+| `settings` | optional `true`: Settings → Extensions also shows your own `Settings.qml` (it gets `instanceId`) |
+| `multi` | optional `true`: the widget supports several copies (`mywidget:work`); Settings offers *Add copy* |
+
+### options
+
+Each option is `{ key, type, label, default?, placeholder? }`. `default` is only the hint shown in an empty field:
+your widget applies its own default (`config.interval ?? 60`). An empty field removes the key.
+
+The form shows the label and the control, with no help text under them. A short label ("City", "Folders") and an
+example `placeholder` (`"swww\nimg\n{file}"`) carry the meaning. The form ignores a `desc` field.
+
+| type | control | saved as |
+|---|---|---|
+| `string`, `path` | text field | string |
+| `number` | text field (`min`, `max` optional) | number |
+| `bool` | switch | `true` / `false` |
+| `choice` | segmented buttons, `"choices": ["a", "b"]` or `[{ "v": "a", "l": "Label" }]` | string |
+| `list` | one entry per line | array of strings |
+| `json` | JSON editor | any JSON value |
+
+Every widget also gets a raw JSON editor for its `widgetConfig` block, so options are a convenience, not a requirement.
+`config` follows dock.json live, so a widget that binds to `config.x` updates as soon as the setting changes.
+
+### Credentials
+
+Never put tokens in dock.json. Add them in Settings → Accounts → *Your credentials* (stored as
+`~/.config/quickdock/credentials/<name>.json`, mode 0600, flat fields such as `{"url": …, "token": …}`) and read them
+from your widget's helper script:
+
+```bash
+python3 ~/quickdock/scripts/accounts.py get myservice        # the "token" field (or the only field)
+python3 ~/quickdock/scripts/accounts.py get myservice url
+```
+
+or open the JSON file yourself. From QML, run the helper in a `Process` and read its stdout; keep the value out of
+other commands' argv (pass it on stdin or let the script read the file).
 
 ## Widget.qml
 
@@ -166,7 +213,7 @@ argv arrays (never run through a shell) and a leading `~/` is your home folder.
 ```
 
 `id` is lowercase letters, digits and `_`, and cannot reuse a built-in id. Entries that do not validate are ignored.
-You can also add plain *custom shortcut tiles* (a label, an icon and a shell command) from the quick-settings builder.
+You can also add plain *custom shortcut tiles* (a label, an icon and a shell command) in Settings → Quick settings.
 
 ## Etiquette
 
