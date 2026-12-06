@@ -9,8 +9,8 @@ GlassPanel {
     readonly property bool barReady: !!bar && bar.glassReady === true
     // { x, y, s }: screen position and scale; re-read whenever the layout around this shape moves
     readonly property var at: visible ? bar.glassAt(bg) : null
-    // GLASS_NEUTRAL=1 (VM tests): no tint, refraction, rim, grain or saturation, and the backdrop has no blur, so the
-    // glass must match the wallpaper behind it
+    // QUICKDOCK_GLASS_NEUTRAL=1 (VM tests): no tint, refraction, rim, grain or saturation, and the backdrop has no
+    // blur, so the glass must match the wallpaper behind it
     readonly property bool neutral: !!bar && bar.glassNeutral === true
 
     visible: barReady

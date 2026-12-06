@@ -235,12 +235,12 @@ Expected: prints `0.00`, exit 0.
 
 - [ ] **Step 2: Write the scene** `tests/vm/glass-scene/shell.qml`: a background layer showing `grid.png`, and an
   overlay `PanelWindow` with one `GlassBackdrop` (mode `"wallpaper"`, wallpaper = the grid) and one 600×120
-  `GlassPanel` at screen (400, 300). An env var `GLASS_NEUTRAL=1` sets tint 0, adaptive 0, liquid 0, rim 0, grain 0,
+  `GlassPanel` at screen (400, 300). An env var `QUICKDOCK_GLASS_NEUTRAL=1` sets tint 0, adaptive 0, liquid 0, rim 0, grain 0,
   saturation 1 and blur 0.
 
 - [ ] **Step 3: Run the neutral test and see it fail** (no components yet)
 
-Run: `vm sync`, copy the scene and grid to the VM, `vm run 'GLASS_NEUTRAL=1 setsid quickshell -p ~/quickdock/tests/vm/glass-scene > ~/scene.log 2>&1 &'`,
+Run: `vm sync`, copy the scene and grid to the VM, `vm run 'QUICKDOCK_GLASS_NEUTRAL=1 setsid quickshell -p ~/quickdock/tests/vm/glass-scene > ~/scene.log 2>&1 &'`,
 wait 5 s, `vm shot /tmp/n.png`, then `python3 -I tests/vm/imgdiff.py /tmp/n.png tests/vm/grid.png 408 308 584 104`.
 Expected: the scene fails to load (`GlassPanel is not a type`).
 
@@ -258,7 +258,7 @@ Expected: `imgdiff` prints at most 3.00, exit 0.
 
 - [ ] **Step 6: Run the normal look and check it by eye**
 
-Run: the scene without `GLASS_NEUTRAL`, `vm shot /tmp/g.png`.
+Run: the scene without `QUICKDOCK_GLASS_NEUTRAL`, `vm shot /tmp/g.png`.
 Expected: the panel shows blurred, bent checks with a rim; `~/scene.log` has no errors.
 
 - [ ] **Step 7: Commit**
@@ -317,7 +317,7 @@ Expected: the bar's glass shows the new wallpaper; same dock PID.
 
 - [ ] **Step 5: Neutral glass at scale 0.8** (Review Focus 2)
 
-Run: the bar shot with `scale: 0.8`, `GLASS_NEUTRAL=1`, the grid as `glassWallpaper` and on the wallpaper layer; then
+Run: the bar shot with `scale: 0.8`, `QUICKDOCK_GLASS_NEUTRAL=1`, the grid as `glassWallpaper` and on the wallpaper layer; then
 `imgdiff.py` over the bar's inner rectangle (from `hyprctl layers -j`, inset 6 px) against `grid.png`.
 Expected: at most 3.00.
 
@@ -390,7 +390,7 @@ Expected: glass in all three, text readable on the default wallpaper and on a br
 
 - [ ] **Step 5: The dropdown is not in its own snapshot**
 
-Run: with `GLASS_NEUTRAL=1` and the grid wallpaper, open `clock`, shot; `imgdiff.py` over a 40×40 square inside the
+Run: with `QUICKDOCK_GLASS_NEUTRAL=1` and the grid wallpaper, open `clock`, shot; `imgdiff.py` over a 40×40 square inside the
 panel that has no content, against `grid.png`.
 Expected: at most 3.00.
 
