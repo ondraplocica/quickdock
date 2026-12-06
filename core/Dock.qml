@@ -153,9 +153,10 @@ Singleton {
 
     // DankMaterialShell's session.json names the wallpaper the glass bar shows through. DMS rewrites it in place, so a
     // read can catch it half-written: keep the last good parse and stay quiet rather than drop the glass or spam the log.
+    // Read and watched only while Glass is on: turning it on sets the path, which loads the file.
     property var dmsSession: null
     FileView {
-        path: Quickshell.env("HOME") + "/.local/state/DankMaterialShell/session.json"
+        path: dock.glass ? Quickshell.env("HOME") + "/.local/state/DankMaterialShell/session.json" : ""
         printErrors: false              // only exists with DankMaterialShell
         watchChanges: true
         onFileChanged: reload()
