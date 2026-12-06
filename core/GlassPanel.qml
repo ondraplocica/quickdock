@@ -1,5 +1,8 @@
 import QtQuick
 
+// The shader inputs follow MacShell (https://github.com/0-ss/MacShell), MIT License, Copyright (c) 2026 Rickky;
+// licence text in glass/liquidglass.frag.
+//
 // One Liquid Glass surface (shader from MacShell, see glass/liquidglass.frag). It bends the blurred picture its
 // GlassBackdrop holds, sampled at this panel's place on the screen. Draws nothing until the backdrop is ready.
 // screenX / screenY: screen (logical) pixels of the top-left corner. screenScale: screen pixels per unit of this item,
