@@ -17,8 +17,8 @@
 #                   glass must not run then
 #   EXTRA='<json>'  merged into dock.json last
 #   DOCK_ENV='K=V'  environment for the dock; QUICKDOCK_GLASS_DEBUG=1 is always set
-#   SNAP_WAIT=3000  ms the dock waits for the dropdown's snapshot (GLASS_SNAPSHOT_WAIT; the dock's own 150 ms is too
-#                   short for the VM's software rendering, and a dropdown on the plain fill captures no windows)
+#   SNAP_WAIT=3000  ms the dock waits for the dropdown's snapshot (QUICKDOCK_GLASS_SNAPSHOT_WAIT; the dock's own 150 ms
+#                   is too short for the VM's software rendering, and a dropdown on the plain fill captures no windows)
 #   WIDGET=clock    the dropdown to open
 #   ROUNDS=3 COUNT=20
 #   HOLD=2          seconds between the steps of a round (windows opening take a while on the VM)
@@ -93,7 +93,7 @@ echo "$patch" | "$VM" run 'cd ~/quickdock/config && python3 -c "import json, sys
 c = json.load(open(\"dock.default.json\"))
 c.update(json.load(sys.stdin))
 json.dump(c, open(\"dock.json.tmp\", \"w\"), indent=2)" && mv dock.json.tmp dock.json'
-"$VM" run "cd ~; QUICKDOCK_GLASS_DEBUG=1 GLASS_SNAPSHOT_WAIT=${SNAP_WAIT:-3000} ${DOCK_ENV:-} \
+"$VM" run "cd ~; QUICKDOCK_GLASS_DEBUG=1 QUICKDOCK_GLASS_SNAPSHOT_WAIT=${SNAP_WAIT:-3000} ${DOCK_ENV:-} \
     setsid quickshell -p \$HOME/quickdock > ~/dock.log 2>&1 < /dev/null &"
 sleep "${WAIT:-8}"
 case $MODE in
