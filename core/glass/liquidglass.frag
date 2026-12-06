@@ -98,7 +98,7 @@ vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
     float R   = blurPx > 0.0 ? max(rad, 0.5) * 1.5 : 0.0;   // quickdock: blurPx 0 means no disk blur, so neutral glass matches the backdrop pixel for pixel
     float gap = R * sqrt(3.14159265 / float(TAPS));        // spacing between neighbouring taps, px
-    float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
+    float lod = R > 0.0 ? clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0) : 0.0;   // quickdock: no blur, no mip blur either
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
     vec4  acc = vec4(0.0);
     float wsum = 0.0;
