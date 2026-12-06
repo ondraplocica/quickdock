@@ -26,6 +26,9 @@ Item {
     readonly property real pxScale: QsWindow.window && QsWindow.window.devicePixelRatio > 0
         ? QsWindow.window.devicePixelRatio : (screen ? screen.devicePixelRatio : 1)
 
+    // true from capture() until its frame came or the capture stopped
+    readonly property bool pending: snapLoader.pending
+
     signal captured()
 
     // Takes a new snapshot (snapshot mode only). `ready` goes false now and true once the new frame is in; then
@@ -33,11 +36,19 @@ Item {
     // A view is never destroyed while its frame is pending: a call during that wait is served by the frame on its way
     // (it was asked for while nothing was shown).
     function capture() {
+        snapLoader.dropOnSettle = false;
         if (mode !== "snapshot" || !screen || snapLoader.pending) return;
         snapLoader.ready = false;
         snapLoader.pending = true;
         snapLoader.active = false;
         snapLoader.active = true;
+    }
+
+    // Drops the snapshot (a closed dropdown keeps no picture). A frame still on its way is dropped when it comes,
+    // unless capture() is called before that.
+    function release() {
+        if (snapLoader.pending) snapLoader.dropOnSettle = true;
+        else snapLoader.drop();
     }
 
     readonly property real margin: 72
@@ -88,16 +99,22 @@ Item {
             id: snapLoader
             property bool ready: false
             property bool pending: false
+            property bool dropOnSettle: false
             function drop() {
                 ready = false;
                 active = false;
             }
-            // A frame came, or the capture stopped without one. Out of snapshot mode by now: drop the view (later,
-            // not from inside its own signal).
+            // deferred drop: skipped if a new capture started in the meantime
+            function dropIdle() {
+                if (!pending) drop();
+            }
+            // A frame came, or the capture stopped without one. Out of snapshot mode or released by now: drop the
+            // view (later, not from inside its own signal).
             function settle(gotFrame) {
                 pending = false;
-                if (bd.mode !== "snapshot" || !gotFrame) {
-                    Qt.callLater(drop);
+                if (bd.mode !== "snapshot" || !gotFrame || dropOnSettle) {
+                    dropOnSettle = false;
+                    Qt.callLater(dropIdle);
                     return;
                 }
                 ready = true;
