@@ -11,7 +11,8 @@
 #   DOCK_ENV='K=V'  environment for the dock, e.g. QUICKDOCK_GLASS_NEUTRAL=1
 #   SNAP_WAIT=3000  ms the dock waits for a dropdown's snapshot before the plain fill (QUICKDOCK_GLASS_SNAPSHOT_WAIT;
 #                   the dock's own 150 ms is too short for the VM's software rendering)
-#   WALL=<path>     an image (path on the VM) on the wallpaper layer, also used as the dock's wallpaper
+#   WALL=<path>     an image (path on the VM) on the wallpaper layer (tests/vm/wall-layer, from `vm sync`), also
+#                   used as the dock's wallpaper
 #   WAIT=6          seconds between start and the first toggle
 #   GAP=0.3         seconds between toggles
 #   AFTER=3         seconds between the last toggle and the shot (software rendering takes about a second per frame)
@@ -31,7 +32,7 @@ kill_shell() {
 stop_dock() {
     "$VM" run 'quickshell ipc -p ~/quickdock call dock closeAll >/dev/null 2>&1; sleep 1.5' || true
     kill_shell quickdock
-    kill_shell qdtests/wall2
+    kill_shell quickdock/tests/vm/wall-layer
 }
 log_check() {
     "$VM" run 'grep -E "ReferenceError|TypeError|Cannot|Unable|qrc|\.qml:[0-9]+" ~/dock.log | grep -v "widget failed"' || true
@@ -54,7 +55,8 @@ c = json.load(open(\"dock.default.json\"))
 c.update(json.load(sys.stdin))
 json.dump(c, open(\"dock.json.tmp\", \"w\"), indent=2)" && mv dock.json.tmp dock.json'
     if [ -n "${WALL:-}" ]; then
-        "$VM" run "cd ~; WALL='$WALL' setsid quickshell -p \$HOME/qdtests/wall2 > ~/wall.log 2>&1 < /dev/null &"
+        "$VM" run "cd ~; WALL='$WALL' \
+            setsid quickshell -p \$HOME/quickdock/tests/vm/wall-layer > ~/wall.log 2>&1 < /dev/null &"
     fi
     "$VM" run "cd ~; QUICKDOCK_GLASS_SNAPSHOT_WAIT=${SNAP_WAIT:-3000} ${DOCK_ENV:-} \
         setsid quickshell -p \$HOME/quickdock > ~/dock.log 2>&1 < /dev/null &"
