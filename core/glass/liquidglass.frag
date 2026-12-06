@@ -23,7 +23,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 //
-// quickdock: changed from MacShell's file: theme tint colour (tintColor) and adaptive tint (adaptive); every changed line is marked "quickdock:".
+// quickdock: changed from MacShell's file: theme tint colour (tintColor), adaptive tint (adaptive), sheen and blurPx 0; every changed line is marked "quickdock:".
 // Liquid Glass for the macdock Dock.
 //
 // quickdock: build with scripts/build-shaders.sh, which writes liquidglass.frag.qsb next to this file (committed).
@@ -64,6 +64,7 @@ layout(std140, binding = 0) uniform buf {
     float flatInner;    // 1 = no inner edge shading (the darker inner rim); 0 = original. Appended last, unset = 0
     vec4 tintColor;     // quickdock: theme tint colour (rgb used), replaces the fixed white / near-black tintC
     float adaptive;     // quickdock: 0..1 extra tint where the blurred backdrop is bright (dark glass) or dark (light glass)
+    float sheen;        // quickdock: 0..1 scales the milky lift and the top sheen (1 = MacShell's look, 0 = none, for neutral glass)
 };
 
 layout(binding = 1) uniform sampler2D src;
@@ -95,7 +96,7 @@ float ign(vec2 p)
 
 vec4 blurredDisp(vec2 pItem, vec2 disp, float disperse, float rad)
 {
-    float R   = max(rad, 0.5) * 1.5;                       // Gaussian reaches further than a flat disk
+    float R   = blurPx > 0.0 ? max(rad, 0.5) * 1.5 : 0.0;   // quickdock: blurPx 0 means no disk blur, so neutral glass matches the backdrop pixel for pixel
     float gap = R * sqrt(3.14159265 / float(TAPS));        // spacing between neighbouring taps, px
     float lod = clamp(log2(max(gap, 1.0)) + 0.35, 0.0, 6.0);
     float rot = ign(gl_FragCoord.xy) * 6.2831853;
@@ -193,11 +194,11 @@ void main()
     col = mix(vec3(l), col, saturation);
     float tintAmt = tintMix + adaptive * mix(1.0 - lum, lum, dark); // quickdock: adaptive tint; dark glass adds more over bright backdrop, light glass over dark
     col = mix(col, tintColor.rgb, clamp(tintAmt, 0.0, 1.0));        // quickdock: theme tint colour instead of MacShell's tintC; amount kept in 0..1
-    col += mix(0.055, 0.020, dark);
+    col += mix(0.055, 0.020, dark) * sheen;                        // quickdock: lift scaled by sheen
 
     // ── depth: soft top sheen, darker lower inner edge ──
     float ty = clamp((q.y + hs.y) / glassSize.y, 0.0, 1.0);
-    col += (1.0 - ty) * mix(0.040, 0.030, dark);
+    col += (1.0 - ty) * mix(0.040, 0.030, dark) * sheen;           // quickdock: top sheen scaled by sheen
     float innerK = 1.0 - clamp(flatInner, 0.0, 1.0);
     col *= 1.0 - 0.12 * exp(-t / 6.0) * clamp(g.y, 0.0, 1.0) * innerK;
     col *= 1.0 - 0.10 * exp(-t / (bz * 0.45)) * innerK;          // thick glass absorbs light toward the edge (heavier feel)
