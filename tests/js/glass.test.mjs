@@ -68,3 +68,16 @@ test("live glass: unreadable", () => {
   assert.equal(G.liveGlassAvailable(ON, null), false);
   assert.equal(G.liveGlassAvailable(ON, [[]]), false);
 });
+
+// `hyprctl -j --batch "getoption animations:enabled; animations"` prints both answers one after the other
+const OPT = '{"option": "animations:enabled", "int": 1, "set": false }';
+const LIST = JSON.stringify(A({}));
+test("live check: batch answer", () => assert.equal(G.parseLiveCheck(OPT + "\n\n\n" + LIST), true));
+test("live check: animations off", () =>
+  assert.equal(G.parseLiveCheck(OPT.replace('"int": 1', '"int": 0') + "\n\n\n" + LIST), false));
+test("live check: not JSON is unknown", () => {
+  assert.equal(G.parseLiveCheck("HyprIPC: IPC didn't respond in time"), null);
+  assert.equal(G.parseLiveCheck(""), null);
+  assert.equal(G.parseLiveCheck(OPT), null);
+  assert.equal(G.parseLiveCheck(undefined), null);
+});
