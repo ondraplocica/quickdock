@@ -23,7 +23,8 @@
 // SOFTWARE.
 //
 // quickdock: MACSHELL_* environment names renamed QUICKDOCK_*; the capture log uses console.info; attach() always goes
-// through a timer that waits one more event-loop pass when it fires late. Changed lines are marked "quickdock:".
+// through a timer that waits one more event-loop pass when it fires late; attach and rebuild wait while `hold` is set.
+// Changed lines are marked "quickdock:".
 // SafeCapture — a ScreencopyView that never lets go of a capture while a frame may still be in flight, and that rebuilds itself
 // when Hyprland ends the capture.
 //
@@ -135,7 +136,15 @@ ScreencopyView {
     }
     function nudge() { kick(); }     // only acts on a capture without a picture
     Timer { id: reviveA; onTriggered: { if (sc.want !== null) sc.held = null; reviveB.interval = Math.min(2000, 150 * Math.pow(2, Math.max(0, sc.tries - 1))); reviveB.restart(); } }
-    Timer { id: reviveB; onTriggered: { sc.reviving = false; if (sc.want !== null) sc.attach(); } }
+    // quickdock: a rebuild waits while `hold` is set (the owner's window list may be out of date: see attachT)
+    Timer {
+        id: reviveB
+        onTriggered: {
+            if (sc.hold && sc.want !== null) { interval = 100; restart(); return; }
+            sc.reviving = false;
+            if (sc.want !== null) sc.attach();
+        }
+    }
 
     onHasContentChanged: {
         log(hasContent === true ? "picture" : "picture lost");
@@ -185,6 +194,14 @@ ScreencopyView {
         property real due: 0
         property bool deferred: false
         onTriggered: {
+            // quickdock: no new context while `hold` is set: windows are being laid out again, and a size the owner
+            // read before that may be below what Hyprland can capture (a negative buffer size ends the connection)
+            if (sc.hold && sc.want !== null) {
+                interval = 100;
+                due = Date.now() + 100;
+                restart();
+                return;
+            }
             if (!deferred && Date.now() - due > 30) {
                 deferred = true;
                 interval = 1;

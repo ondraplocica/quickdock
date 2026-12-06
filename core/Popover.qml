@@ -261,12 +261,12 @@ PopupWindow {
         active: pop.glassOn || pop.snapBusy || pop.liveBusy
         sourceComponent: GlassBackdrop {
             screen: ghost.bar ? ghost.bar.screen : null
-            mode: Dock.glassLive ? "live" : "snapshot"
+            mode: Dock.liveGlass ? "live" : "snapshot"
             snapshotFirst: true
             shown: pop.glassOn && pop.open && pop.phase !== 0
             name: pop.target && pop.target.instanceId ? pop.target.instanceId : "dropdown"
             // loaded only for an opening (the image comes from the cache the bar's backdrop filled)
-            wallpaper: Dock.glassLive && pop.snapping && ghost.bar && ghost.bar.screen
+            wallpaper: Dock.liveGlass && pop.snapping && ghost.bar && ghost.bar.screen
                 ? Dock.wallpaperFor(ghost.bar.screen.name) : ""
             region: pop.snapRect
             blur: pop.glassNeutral ? 0 : 22

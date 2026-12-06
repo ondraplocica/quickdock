@@ -23,7 +23,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 //
-// quickdock: the window admission below (seen, admitDelay, forget) is MacShell's tlSeed / tlFor from its shell.qml, moved here so every backdrop shares it; marked "quickdock:".
+// quickdock: the window admission below (seen, admitDelay, forget) is MacShell's tlSeed / tlFor from its shell.qml,
+// moved here so every backdrop shares it; the dropdown registry (setDrop, dropActive) is new. Marked "quickdock:".
 // CaptureGate: shared bookkeeping for every window capture in the shell (one instance for the whole config, because of .pragma library).
 //
 // Why: the Wayland connection dies ("wl_display#1: error 0: invalid object NN") when a capture frame is torn down while Hyprland has
@@ -84,4 +85,23 @@ function admitDelay(addr) {
 // quickdock: drop the records of windows that no longer exist; `live` maps address -> true
 function forget(live) {
     for (var k in _ready) if (!live[k]) delete _ready[k];
+}
+
+// quickdock: dropdown backdrops capturing right now, per screen. The bar's backdrop on that screen asks for no frames
+// meanwhile (the dropdown is what is looked at). Read on every tick, so it needs no notification.
+var _drops = {};
+
+// quickdock: `id` (one per backdrop) is capturing on `screen`, or stopped
+function setDrop(screen, id, on) {
+    var s = _drops[screen] || {};
+    if (on) s[id] = true;
+    else delete s[id];
+    _drops[screen] = s;
+}
+
+// quickdock: whether a dropdown backdrop is capturing on `screen`
+function dropActive(screen) {
+    var s = _drops[screen];
+    for (var k in s) return true;
+    return false;
 }

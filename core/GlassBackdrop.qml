@@ -28,6 +28,9 @@ Item {
     property bool snapshotFirst: false
     // for the QUICKDOCK_GLASS_DEBUG=1 log
     property string name: "glass"
+    // Live mode: frames per second for windows under the region (the bar uses a low rate: it is looked at less, and
+    // runs all the time). Windows only near the region (within `reach`) get 2 fps.
+    property int liveFps: 30
 
     // While a new wallpaper loads, the old picture stays (retainWhileLoading), so the glass stays ready.
     readonly property bool wallReady: wall.status === Image.Ready || (wall.status === Image.Loading && wall.hadPicture)
@@ -147,8 +150,9 @@ Item {
 
         // Live mode: one GlassCapture (glass/, from MacShell) per Hyprland window that is on this screen's active
         // (or special) workspace and overlaps the region, placed at the window's place on the screen, over the
-        // wallpaper. Windows are found by polling Hyprland (fast for a moment after something changed, twice a second
-        // otherwise) and on its window events. Frames are asked for at about 30 fps, and only while `shown`.
+        // wallpaper. Hyprland's window list is refreshed by polling (fast for a moment after something changed, twice
+        // a second otherwise) and on its window events, and read when its answer lands. Frames are asked for at
+        // liveFps, and only while `shown`; a dropdown capturing on the same screen stops the bar's frames.
         // A bad capture request ends the dock's Wayland connection, so: a new window is captured only once CaptureGate
         // admits it; a closing window stops asking for frames on Hyprland's closewindow event; small windows are never
         // captured (minSize); no frames are asked for while windows open and close (churn) or captures keep failing
@@ -184,8 +188,16 @@ Item {
                 property var closing: ({})
                 property bool hot: true
                 property bool storm: false
-                // a window opened or closed a moment ago (churnT)
+                // windows are being laid out again (churnT), or a monitor came or went (monT): no frames, no new
+                // captures
                 property bool churn: false
+                property bool monChange: false
+                readonly property bool paused: churn || storm || monChange
+                readonly property int fastMs: Math.max(16, Math.round(1000 / Math.max(1, bd.liveFps)))
+                readonly property int slowMs: 500
+                // this is a dropdown backdrop: registered with CaptureGate while it captures, so the bar pauses
+                readonly property string dropId: bd.snapshotFirst ? "d" + Math.random() : ""
+                property string dropScreen: ""
                 property real onSince: 0
                 property int tick: 0
                 property string lastKey: ""
@@ -207,10 +219,37 @@ Item {
                     Hyprland.refreshToplevels();
                 }
                 onPollingChanged: if (polling) start()
-                onOnChanged: if (on) onSince = Date.now()
+                onOnChanged: {
+                    if (on) onSince = Date.now();
+                    register();
+                }
                 Component.onCompleted: {
                     if (polling) start();
                     if (on) onSince = Date.now();
+                    register();
+                }
+                Component.onDestruction: if (dropScreen !== "") Gate.setDrop(dropScreen, dropId, false)
+                function register() {
+                    if (dropId === "") return;
+                    if (dropScreen !== "") Gate.setDrop(dropScreen, dropId, false);
+                    dropScreen = on && bd.screen ? bd.screen.name : "";
+                    if (dropScreen !== "") Gate.setDrop(dropScreen, dropId, true);
+                }
+                // Something in Hyprland's answer changed (lastIpcObject only notifies on a change): read it once
+                // the answer is in. Also when the window list itself changes.
+                property var revBox: ({ n: 0 })
+                readonly property int ipcRev: {
+                    if (!polling) return 0;
+                    const ts = Hyprland.toplevels.values;
+                    for (let i = 0; i < ts.length; i++) void ts[i].lastIpcObject;
+                    const mon = bd.screen ? Hyprland.monitorFor(bd.screen) : null;
+                    if (mon) void (mon.lastIpcObject && mon.activeWorkspace);
+                    return ++revBox.n;
+                }
+                onIpcRevChanged: if (polling) Qt.callLater(sync)
+                function relayout() {
+                    churn = true;
+                    churnT.restart();
                 }
 
                 // the picture is warm: every window behind has had a frame (or gave up), or a second went by
@@ -285,6 +324,8 @@ Item {
                         } else {
                             if (e.gone) wm.setProperty(j, "gone", false);
                             const v = want[e.addr];
+                            // a size changed without an event (a resize): it is being laid out
+                            if (e.ww !== v.ww || e.wh !== v.wh) relayout();
                             if (e.wx !== v.wx || e.wy !== v.wy || e.ww !== v.ww || e.wh !== v.wh || e.wz !== v.wz)
                                 wm.set(j, v);
                             delete want[e.addr];
@@ -299,16 +340,18 @@ Item {
                     triggeredOnStart: true
                     running: wins.polling
                     onTriggered: {
-                        wins.sync();
                         Hyprland.refreshToplevels();
                         if (++wins.tick % 10 === 0) Hyprland.refreshMonitors();
                     }
                 }
                 Timer { id: coolT; interval: 1500; onTriggered: wins.hot = false }
-                Timer { id: soonT; interval: 40; onTriggered: wins.sync() }
-                readonly property var events: ["openwindow", "closewindow", "movewindow", "movewindowv2",
-                    "changefloatingmode", "fullscreen", "activewindowv2", "workspace", "workspacev2", "activespecial",
-                    "activespecialv2", "focusedmon", "focusedmonv2", "moveworkspace", "moveworkspacev2"]
+                // events that lay windows out again (pause, see churnT), and events that only need a fresh list
+                readonly property var layoutEvents: ["openwindow", "closewindow", "movewindow", "movewindowv2",
+                    "changefloatingmode", "fullscreen", "workspace", "workspacev2", "activespecial", "activespecialv2",
+                    "moveworkspace", "moveworkspacev2"]
+                readonly property var events: ["activewindowv2", "focusedmon", "focusedmonv2"]
+                readonly property var monitorEvents: ["monitoradded", "monitoraddedv2", "monitorremoved",
+                    "monitorremovedv2"]
                 Connections {
                     target: Hyprland
                     enabled: wins.polling
@@ -319,17 +362,20 @@ Item {
                             c[wins.norm(event.data)] = true;
                             wins.closing = c;
                         }
-                        if (n === "openwindow" || n === "closewindow") {
-                            wins.churn = true;
-                            churnT.restart();
+                        // A monitor that goes away takes its bar window with it, captures and all: ask for nothing
+                        // for a while.
+                        if (wins.monitorEvents.indexOf(n) >= 0) {
+                            wins.monChange = true;
+                            monT.restart();
+                            return;
                         }
-                        if (wins.events.indexOf(n) < 0) return;
+                        if (wins.layoutEvents.indexOf(n) >= 0) wins.relayout();
+                        else if (wins.events.indexOf(n) < 0) return;
                         if (n.indexOf("workspace") >= 0 || n.indexOf("special") >= 0 || n.indexOf("focusedmon") === 0)
                             Hyprland.refreshMonitors();
                         Hyprland.refreshToplevels();
                         wins.hot = true;
                         coolT.restart();
-                        soonT.restart();
                     }
                 }
                 // Many captures failing within two seconds (windows re-tiling, opening and closing): no new frames
@@ -345,20 +391,23 @@ Item {
                     }
                 }
                 Timer { id: stormEnd; interval: 1200; onTriggered: wins.storm = false }
-                // While windows open and close, no new frames are asked for: the others re-tile, and a window may
-                // already be smaller than minSize (see above) before the next poll has its new size.
+                // While windows are laid out again (opened, closed, moved, floated, fullscreen, a workspace switch, a
+                // size change seen in the list) no frame is asked for and no capture is created or rebuilt: a window
+                // may already be smaller than minSize (see above) before the list has its new size.
                 Timer { id: churnT; interval: 400; onTriggered: wins.churn = false }
-                // About 30 fps: one frame per window per tick, asked for only when its capture is ready for one
-                // (SafeCapture.snap); a window whose last frame has not come yet is skipped by Quickshell.
+                Timer { id: monT; interval: 1500; onTriggered: wins.monChange = false }
+                // liveFps for windows under the region, 2 fps for windows only near it, asked for only when a capture
+                // is ready for one (SafeCapture.snap); a window whose last frame has not come yet is skipped by
+                // Quickshell. The bar asks for nothing while a dropdown on its screen captures.
                 // A tick that comes late (the event loop was blocked) waits one more pass first. Hyprland drops a
                 // closed window after its close animation, and a frame asked for after that is never created on its
                 // side; the dock later destroys it and Hyprland ends the connection ("invalid object"). The `closed`
                 // event that would have stopped the request is sent at once, but a dock blocked longer than the
                 // animation has not read it yet. SafeCapture (glass/) defers new captures the same way.
                 Timer {
-                    interval: 33
+                    interval: wins.fastMs
                     repeat: true
-                    running: wins.on && wins.holding > 0 && !wins.storm && !wins.churn
+                    running: wins.on && wins.holding > 0 && !wins.paused
                     property real last: 0
                     onTriggered: {
                         const now = Date.now(), late = now - last > interval + 30;
@@ -369,10 +418,14 @@ Item {
                 }
                 Timer { id: pulseLater; interval: 1; onTriggered: wins.pulse() }
                 function pulse() {
-                    if (!on || storm || churn) return;
+                    if (!on || paused) return;
+                    if (dropId === "" && bd.screen && Gate.dropActive(bd.screen.name)) return;
+                    const now = Date.now();
                     for (let i = 0; i < rep.count; i++) {
                         const it = rep.itemAt(i);
-                        if (it && it.tl) it.cap.snap();
+                        if (!it || !it.tl || now - it.lastSnap < (it.under ? fastMs : slowMs) - 8) continue;
+                        it.lastSnap = now;
+                        it.cap.snap();
                     }
                 }
                 // Removes entries whose capture let go: windows that left, and every entry once nothing is shown.
@@ -432,10 +485,18 @@ Item {
                         }
                         readonly property bool holds: sv.held !== null && sv.held !== undefined
                         onHoldsChanged: wins.recount()
+                        // under the region itself, not only within `reach` of it
+                        readonly property bool under: wx < bd.region.x + bd.region.width && wx + ww > bd.region.x
+                            && wy < bd.region.y + bd.region.height && wy + wh > bd.region.y
+                        property real lastSnap: 0
                         GlassCapture {
                             id: sv
                             anchors.fill: parent
                             want: gw.tl
+                            paused: wins.paused
+                            // the kept frame only covers a capture that is being rebuilt; refreshing it redraws the
+                            // whole backdrop, so every 5 s rather than every second
+                            keepMs: 5000
                             glassOn: wins.on
                             placeholder: Theme.glassDark ? "#1e1e20" : "#f2f2f7"
                         }
