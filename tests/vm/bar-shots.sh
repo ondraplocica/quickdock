@@ -44,7 +44,7 @@ sleep "${WAIT:-6}"
 
 geom=${GEOM:-$("$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys
 m = json.load(sys.stdin)[0]
-w, h = m["width"], m["height"]
+w, h = round(m["width"] / m["scale"]), round(m["height"] / m["scale"])  # grim -g takes logical pixels
 print(f"0,0 {w}x160" if sys.argv[1] == "top" else f"0,{h - 160} {w}x160")' "$pos")}
 "$VM" run "timeout 60 grim -g '$geom' -" > "$out"
 echo "shot $out ($geom)"
