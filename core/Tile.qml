@@ -19,7 +19,7 @@ Rectangle {
     implicitHeight: Theme.tileHeight
     radius: Theme.tileRadius
     color: active ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.20)
-        : interactive && hovered ? Theme.tileFillHover
+        : interactive && hovered ? (onGlass ? Theme.glassFillHover : Theme.tileFillHover)
         : glassPill ? "transparent" : onGlass ? Theme.glassFill : Theme.tileBg
     border.width: glassPill && !active ? 0 : 1
     border.color: active ? Theme.accent : (interactive && hovered ? Theme.hairlineHover : Theme.hairline)
