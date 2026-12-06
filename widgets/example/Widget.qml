@@ -3,7 +3,7 @@ import Quickshell.Io
 import "../../core"
 
 // Template widget. Copy this folder (widgets/example -> widgets/mywidget), rename the id in manifest.json,
-// add "mywidget" to "widgets" in config/dock.json (or use the bar builder) and edit this file.
+// add "mywidget" to "widgets" in config/dock.json (or Settings → Extensions) and edit this file.
 //
 // What it shows:
 //   * Tile is the base card; your settings live in dock.json -> widgetConfig.<id> (`config`, or live via Dock.cfg)

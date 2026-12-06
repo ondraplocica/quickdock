@@ -1,1 +1,12 @@
-{ "id": "clock", "name": "Clock", "description": "Time and date tile", "version": "0.1.0" }
+{
+  "id": "clock",
+  "name": "Clock",
+  "description": "Time and date tile",
+  "version": "0.1.0",
+  "icon": "schedule",
+  "options": [
+    {"key": "hour12", "type": "bool", "label": "12-hour clock", "default": false},
+    {"key": "locale", "type": "string", "label": "Locale", "default": "en_US"},
+    {"key": "zones", "type": "json", "label": "World clocks", "default": [{"n": "UTC", "z": "UTC"}], "placeholder": "[{\"n\": \"Tokyo\", \"z\": \"Asia/Tokyo\"}]"}
+  ]
+}

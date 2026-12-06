@@ -4,7 +4,7 @@
 #   scripts/new-widget.sh <id> ["Display name"]
 #
 # It lands in ~/.config/quickdock/widgets/<id>/ (honours $XDG_CONFIG_HOME), so it survives `git pull` and never ends up
-# in the public repo. Add "<id>" to "widgets" in config/dock.json (or use the bar builder) and restart the dock.
+# in the public repo. Add "<id>" to "widgets" in config/dock.json (or Settings → Extensions → Add to bar) and restart the dock.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,4 +32,4 @@ mkdir -p "$DEST"
 sed 's|import "../../core"|import "root:/core"|; s|"example"|"'"$ID"'"|g' "$DIR/widgets/example/Widget.qml" > "$DEST/Widget.qml"
 printf '{ "id": "%s", "name": "%s", "description": "My widget", "version": "0.1.0" }\n' "$ID" "$NAME" > "$DEST/manifest.json"
 echo "Created $DEST"
-echo "Next: add \"$ID\" to \"widgets\" in config/dock.json (or use the bar builder), then restart the dock."
+echo "Next: add \"$ID\" to \"widgets\" in config/dock.json (or Settings → Extensions → Add to bar), then restart the dock."

@@ -12,7 +12,6 @@ Tile {
     implicitWidth: icons.implicitWidth + 28
 
     // ---------- state ----------
-    property int page: 0                     // 0 quick settings, 1 dock settings
     property bool powerOpen: false
     property bool eth: false
     property string uptimeText: ""
@@ -32,11 +31,12 @@ Tile {
     readonly property var btConnected: bt ? bt.devices.values.filter(d => d.connected) : []
 
     function toggle() { if (!pop.open) pollNow(); pop.open = !pop.open; }
-    // Reset to the first page only after the dropdown has faded out, so it never slides in on reopen.
-    Timer { id: resetPage; interval: 450; onTriggered: { w.page = 0; w.powerOpen = false; w.devOpen = false; } }
+    // Fold the power row / device list only after the dropdown has faded out, so nothing jumps on reopen.
+    Timer { id: resetPage; interval: 450; onTriggered: { w.powerOpen = false; w.devOpen = false; } }
     Connections { target: pop; function onOpenChanged() { if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
     onClicked: toggle()
-    function openSettings() { resetPage.stop(); page = 1; powerOpen = false; pop.open = true; }
+    // `ipc call dock settings quicksettings` and the gear in the footer: the settings window
+    function openSettings() { pop.open = false; Dock.openSettings("general", ""); }
     function pollNow() { pEth.running = true; Quick.poll(); pUp.running = true; pBright.running = true; }
     function run(cmd) { Quickshell.execDetached(cmd); }
     function later() { repoll.restart(); }
@@ -48,20 +48,6 @@ Tile {
     function setVol(v) { if (sink && sink.audio) { sink.audio.volume = v; if (sink.audio.muted && v > 0) sink.audio.muted = false; } }
     WheelHandler { onWheel: e => w.setVol(Math.max(0, Math.min(1, w.vol + (e.angleDelta.y > 0 ? 0.03 : -0.03)))) }
 
-    // Split the current segments into left / centre / right zones (first segment left, latter half right).
-    function toSections() {
-        const list = Dock.cfg.widgets.filter(x => x[0] !== "@");
-        const segs = [[]];
-        list.forEach(id => { if (id === "|") segs.push([]); else segs[segs.length - 1].push(id); });
-        const S = segs.filter(a => a.length);
-        const n = S.length;
-        const join = arr => arr.reduce((acc, g, i) => acc.concat(i ? ["|"] : [], g), []);
-        let L = [], C = S, R = [];
-        if (n >= 3) { L = S.slice(0, 1); R = S.slice(Math.ceil((n + 1) / 2)); C = S.slice(1, Math.ceil((n + 1) / 2)); }
-        else if (n === 2) { L = S.slice(0, 1); C = []; R = S.slice(1); }
-        return ["@left"].concat(join(L), ["@center"], join(C), ["@right"], join(R));
-    }
-    function hasMarkers() { return Dock.cfg.widgets.some(x => x[0] === "@"); }
     function nodeName(n) { return n ? (n.description || n.nickname || n.name || "") : ""; }
     // ---- audio device dropdowns (output / input) ----
     property bool devOpen: false
@@ -80,7 +66,7 @@ Tile {
         if (kind === "out") Pipewire.preferredDefaultAudioSink = n; else Pipewire.preferredDefaultAudioSource = n;
         devOpen = false;
     }
-    function action(arg) { resetPage.stop(); step = 99; page = 0; if (arg === "out" || arg === "in") { devKind = arg; devOpen = true; } pop.open = true; }   // `ipc call dock action quicksettings out`
+    function action(arg) { resetPage.stop(); step = 99; if (arg === "out" || arg === "in") { devKind = arg; devOpen = true; } pop.open = true; }   // `ipc call dock action quicksettings out`
     Connections { target: Dock; function onCloseAll() { w.devOpen = false; } }
 
     // What the panel shows: module order, hidden modules and the tiles of each zone all come from
@@ -364,8 +350,8 @@ Tile {
         target: w
         fancy: true
         bare: true
-        panelWidth: w.page === 0 ? 360 : 440
-        panelHeight: (w.page === 0 ? qs.implicitHeight + 28 : st.implicitHeight + 36)
+        panelWidth: 360
+        panelHeight: qs.implicitHeight + 28
 
         Item {
             anchors.fill: parent
@@ -378,15 +364,11 @@ Tile {
                 border.width: 1; border.color: QsStyle.panelEdge
             }
 
-            // ======== page 0: quick settings (macOS Control Center style) ========
+            // ======== quick settings (macOS Control Center style) ========
             Column {
                 id: qs
-                width: parent.width - 28; y: 14
-                x: w.page === 0 ? 14 : -parent.width
-                opacity: w.page === 0 ? 1 : 0
+                width: parent.width - 28; y: 14; x: 14
                 spacing: 10
-                Behavior on x { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-                Behavior on opacity { NumberAnimation { duration: 200 } }
 
                 // ---- modules, in the order set in the builder (widgetConfig.quicksettings.order / hidden) ----
                 Repeater {
@@ -448,106 +430,10 @@ Tile {
                     Row { anchors.verticalCenter: parent.verticalCenter; spacing: 4
                         IconButton { width: 32; height: 32; radius: 16; icon: "lock"; onClicked: { pop.open = false; w.run(["dms", "ipc", "call", "lock", "lock"]); } }
                         IconButton { width: 32; height: 32; radius: 16; icon: "power_settings_new"; active: w.powerOpen; onClicked: w.powerOpen = !w.powerOpen }
-                        IconButton { width: 32; height: 32; radius: 16; icon: "settings"; onClicked: w.page = 1 }
-                        IconButton { width: 32; height: 32; radius: 16; icon: "edit"; onClicked: { pop.open = false; Dock.openQsBuilder(); } }
+                        IconButton { width: 32; height: 32; radius: 16; icon: "settings"; onClicked: w.openSettings() }
+                        IconButton { width: 32; height: 32; radius: 16; icon: "edit"; onClicked: { pop.open = false; Dock.openSettings("quick", ""); } }
                     }
                 }
-            }
-
-            // ======== page 1: dock settings ========
-            Column {
-                id: st
-                width: parent.width - 36; y: 18
-                x: w.page === 1 ? 18 : parent.width
-                opacity: w.page === 1 ? 1 : 0
-                spacing: 12
-                Behavior on x { NumberAnimation { duration: 320; easing.type: Easing.OutCubic } }
-                Behavior on opacity { NumberAnimation { duration: 200 } }
-
-                Row { spacing: 8; height: 38
-                    IconButton { icon: "arrow_back"; onClicked: w.page = 0 }
-                    Text { anchors.verticalCenter: parent.verticalCenter; text: "Dock settings"
-                        color: QsStyle.text; font.family: Theme.font; font.pixelSize: 18; font.weight: Font.DemiBold } }
-
-                Row { width: parent.width; spacing: 8
-                    Rectangle { width: (parent.width - 8) / 2; height: 40; radius: 14; color: bma.containsMouse ? Theme.tileFillHover : Qt.rgba(1, 1, 1, 0.07)
-                        Row { anchors.centerIn: parent; spacing: 8
-                            Icon { name: "dashboard_customize"; size: 19; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: "Bar builder"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter } }
-                        MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { pop.open = false; Dock.openBuilder(); } } }
-                    Rectangle { width: (parent.width - 8) / 2; height: 40; radius: 14; color: qma.containsMouse ? Theme.tileFillHover : Qt.rgba(1, 1, 1, 0.07)
-                        Row { anchors.centerIn: parent; spacing: 8
-                            Icon { name: "tune"; size: 19; anchors.verticalCenter: parent.verticalCenter }
-                            Text { text: "Quick settings builder"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium; anchors.verticalCenter: parent.verticalCenter } }
-                        MouseArea { id: qma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { pop.open = false; Dock.openQsBuilder(); } } }
-                }
-
-                Stepper { label: "Dropdown opacity (lower = more blur behind)"; valueText: Math.round(QsStyle.alpha * 100) + "%"
-                    onMinus: Dock.save({ panelOpacity: Math.max(0.30, Math.round((QsStyle.alpha - 0.05) * 100) / 100) })
-                    onPlus: Dock.save({ panelOpacity: Math.min(1.0, Math.round((QsStyle.alpha + 0.05) * 100) / 100) }) }
-
-                Text { text: "Bar style"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Segmented { itemWidth: 124; current: Dock.style
-                    options: [ { l: "Bar", v: "bar", i: "dock_to_bottom" }, { l: "Segments", v: "segments", i: "view_agenda" }, { l: "Pills", v: "pills", i: "pill" } ]
-                    onPicked: v => Dock.save({ style: v }) }
-
-                Text { text: "Layout"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Segmented { itemWidth: 150; current: Dock.cfg.layout === "sections" ? "sections" : "compact"
-                    options: [ { l: "Compact", v: "compact", i: "pill" }, { l: "Left / centre / right", v: "sections", i: "view_week" } ]
-                    onPicked: v => {
-                        if (v === "sections" && !w.hasMarkers()) Dock.save({ layout: v, widgets: w.toSections() });
-                        else Dock.save({ layout: v });
-                    } }
-
-                Text { text: "Position"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Row { spacing: 6
-                    Segmented { itemWidth: 90; current: Dock.position
-                        options: [ { l: "Top", v: "top", i: "vertical_align_top" }, { l: "Bottom", v: "bottom", i: "vertical_align_bottom" } ]
-                        onPicked: v => Dock.save({ position: v }) }
-                    Segmented { itemWidth: 110; current: Dock.fullWidth ? "full" : "fit"
-                        options: [ { l: "Fit", v: "fit", i: "pill" }, { l: "Full width", v: "full", i: "width_full" } ]
-                        onPicked: v => Dock.save({ fullWidth: v === "full" }) }
-                }
-
-                Text { text: "Corners"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Segmented { itemWidth: 124; current: Dock.square ? "square" : "round"
-                    options: [ { l: "Rounded", v: "round" }, { l: "Square", v: "square" } ]
-                    onPicked: v => Dock.save({ squareCorners: v === "square" }) }
-
-                Stepper { label: "Bar scale"; valueText: Math.round(Dock.uiScale * 100) + "%"
-                    onMinus: Dock.save({ scale: Math.max(0.7, Math.round((Dock.uiScale - 0.05) * 100) / 100) })
-                    onPlus: Dock.save({ scale: Math.min(1.6, Math.round((Dock.uiScale + 0.05) * 100) / 100) }) }
-                Stepper { label: "Dropdown scale"; valueText: Math.round(Dock.dropScale * 100) + "%"
-                    onMinus: Dock.save({ dropdownScale: Math.max(0.7, Math.round((Dock.dropScale - 0.05) * 100) / 100) })
-                    onPlus: Dock.save({ dropdownScale: Math.min(1.8, Math.round((Dock.dropScale + 0.05) * 100) / 100) }) }
-                Stepper { label: "Opacity"; valueText: Math.round(Dock.barOpacity * 100) + "%"
-                    onMinus: Dock.save({ opacity: Math.max(0.1, Math.round((Dock.barOpacity - 0.05) * 100) / 100) })
-                    onPlus: Dock.save({ opacity: Math.min(1, Math.round((Dock.barOpacity + 0.05) * 100) / 100) }) }
-                Stepper { label: "Section spacing"; valueText: Dock.segSpacing + " px"
-                    onMinus: Dock.save({ spacing: Math.max(0, Dock.segSpacing - 2) })
-                    onPlus: Dock.save({ spacing: Math.min(40, Dock.segSpacing + 2) }) }
-                Stepper { label: "Distance from edge"; valueText: Dock.edgeMargin + " px"
-                    onMinus: Dock.save({ margin: Math.max(0, Dock.edgeMargin - 2) })
-                    onPlus: Dock.save({ margin: Math.min(80, Dock.edgeMargin + 2) }) }
-
-                Text { text: "Accent colour"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 12 }
-                Row {
-                    spacing: 10
-                    Repeater {
-                        model: ["#8ab4ff", "#c4a7ff", "#ff9ec7", "#ffb74d", "#66d98b", "#5ce1e6"]
-                        delegate: Rectangle {
-                            required property string modelData
-                            readonly property bool sel: Qt.colorEqual(Theme.accent, modelData)
-                            width: 30; height: 30; radius: 15; color: modelData
-                            border.width: sel ? 3 : 0; border.color: "white"
-                            scale: cm.containsMouse ? 1.12 : 1
-                            Behavior on scale { NumberAnimation { duration: 140; easing.type: Easing.OutBack } }
-                            MouseArea { id: cm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: Dock.save({ accent: modelData }) }
-                        }
-                    }
-                }
-
             }
         }
     }

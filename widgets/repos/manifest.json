@@ -1,1 +1,14 @@
-{ "id": "repos", "name": "Git Repos", "description": "How many of your git repositories have uncommitted changes or unpushed/unpulled commits; the dropdown lists them. Read-only; 'Fetch all' is the only network access. widgetConfig.repos: roots, repos, exclude, open", "version": "0.1.0" }
+{
+  "id": "repos",
+  "name": "Git Repos",
+  "description": "How many of your git repositories have uncommitted changes or unpushed/unpulled commits; the dropdown lists them. Read-only; 'Fetch all' is the only network access. widgetConfig.repos: roots, repos, exclude, open",
+  "version": "0.1.0",
+  "icon": "source",
+  "options": [
+    {"key": "roots", "type": "list", "label": "Search folders", "default": ["~"]},
+    {"key": "repos", "type": "list", "label": "Extra repositories", "default": []},
+    {"key": "exclude", "type": "list", "label": "Exclude", "default": []},
+    {"key": "worktrees", "type": "bool", "label": "Include worktrees", "default": false},
+    {"key": "open", "type": "list", "label": "Open with", "default": [], "placeholder": "code\n{path}"}
+  ]
+}

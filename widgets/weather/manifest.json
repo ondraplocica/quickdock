@@ -1,1 +1,12 @@
-{ "id": "weather", "name": "Weather", "description": "Open-Meteo weather tile with hourly strip and 5-day range bars", "version": "0.1.0" }
+{
+  "id": "weather",
+  "name": "Weather",
+  "description": "Open-Meteo weather tile with hourly strip and 5-day range bars",
+  "version": "0.1.0",
+  "icon": "partly_cloudy_day",
+  "options": [
+    {"key": "city", "type": "string", "label": "City", "default": "London"},
+    {"key": "lat", "type": "number", "label": "Latitude", "default": 51.51},
+    {"key": "lon", "type": "number", "label": "Longitude", "default": -0.13}
+  ]
+}

@@ -1,0 +1,42 @@
+# quickdock — agent rules
+
+## UI copy
+
+Cut taglines, helper text and secondary labels. If a screen needs them to make sense, fix the layout.
+
+- `SetCard` takes only a `title` and `SetRow` only a `label`. Don't add `subtitle` / `desc` back. If something needs
+  explaining, use a clearer label, a state badge, a placeholder with an example, an action button such as "Cloud Console",
+  or show the control only when it applies.
+- Show errors, not success messages. A button can confirm briefly in its own label ("Copied").
+- Manifest options are `{ key, type, label, default?, placeholder? }`. There is no `desc`; put examples in `placeholder`.
+- Explanations for developers go in code comments, not in the UI.
+
+## Project
+
+- Quickshell (QML) dock for Hyprland. The running dock may come from a different checkout: `systemctl --user cat
+  quickdock` shows which. Don't touch it or restart it while testing this repo.
+- Personal widgets live in `~/.config/quickdock/widgets/`, outside the repo, and stay private. Never copy them, their
+  ids, hosts or credentials into the repo, its docs or commit messages. A widget there with the same id as one in
+  `widgets/` is a personal customised copy.
+- Config: `config/dock.json` (git-ignored, user-owned) falls back to `config/dock.default.json` (tracked defaults). Read
+  and write it only through the `Dock` singleton (`core/Dock.qml`).
+- Changes to the widget list rebuild the bar. Use `Dock.saveSafely(...)`, which closes dropdowns and waits first.
+  Hyprland 0.55 can crash if the dock destroys a layer surface while a dropdown is open. Hot reload is off for the same reason;
+  restart with `Dock.restart()` / `systemctl --user restart quickdock`.
+- Settings window: `core/Settings.qml` (sidebar + lazy Loaders), with one file per page: `core/Page{General,Bar,Quick,
+  Theme,Extensions,Accounts}.qml`. Shared controls: `SetCard`, `SetRow`, `PillButton`, `Field`, `TextBox`, `Toggle`,
+  `Stepper`, `Segmented`. Colours come from `Theme` / `QsStyle`, which derive from `Themes` (presets + user themes).
+- Helpers: `scripts/extensions.py` (widget list / customise / create) and `scripts/accounts.py` (sign-ins and
+  credentials), run through `core/Job.qml`.
+- Secrets go on stdin as one JSON line (`Job`), never in argv. Credential files are
+  `~/.config/quickdock/credentials/<name>.json`, mode 0600.
+- Widgets: `widgets/<id>/{manifest.json,Widget.qml}`; see `docs/WRITING_WIDGETS.md`.
+
+## Testing
+
+- Open the settings window standalone from this checkout: `scripts/open-builder.sh [page|widget-id]` (runs
+  `builders.qml`). Watch stderr for QML errors.
+- For a scratch run that must not touch your real config, copy the repo elsewhere and set `HOME` / `XDG_CONFIG_HOME`
+  to a temp dir.
+- QML trap: `//` comments out the rest of the line. Never put a comment in the middle of a line that has more
+  properties after it.

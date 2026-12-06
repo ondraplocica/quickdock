@@ -1,1 +1,10 @@
-{ "id": "quickconvert", "name": "Quick convert", "description": "Currency (ECB rates, cached hourly) and unit converter dropdown; pinned pairs in widgetConfig.quickconvert.pairs", "version": "0.1.0" }
+{
+  "id": "quickconvert",
+  "name": "Quick convert",
+  "description": "Currency (ECB rates, cached hourly) and unit converter dropdown; pinned pairs in widgetConfig.quickconvert.pairs",
+  "version": "0.1.0",
+  "icon": "currency_exchange",
+  "options": [
+    {"key": "pairs", "type": "json", "label": "Pinned pairs", "default": [["EUR", "CZK"], ["USD", "CZK"], ["CZK", "EUR"]]}
+  ]
+}

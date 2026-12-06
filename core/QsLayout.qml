@@ -23,17 +23,17 @@ QtObject {
     readonly property var zoneKeys: ["top", "conn", "shortcuts"]
     readonly property var capacity: ({ top: 4, conn: 6, shortcuts: 24 })
     readonly property var zoneInfo: ({
-        top:       { label: "Top tiles",    hint: "first = wide card, then squares (max 4)" },
-        conn:      { label: "Connectivity", hint: "rows under Network and Bluetooth" },
-        shortcuts: { label: "Shortcuts",    hint: "grid of 4 per row" } })
+        top:       { label: "Top tiles" },
+        conn:      { label: "Connectivity" },
+        shortcuts: { label: "Shortcuts" } })
     // hid = the id used in the (legacy) `hidden` list
     readonly property var modules: ({
-        top:       { label: "Connectivity & toggles", icon: "toggle_on",         hid: "top",       tiles: true,  desc: "" },
-        shortcuts: { label: "Shortcuts",              icon: "apps",              hid: "shortcuts", tiles: true,  desc: "" },
-        display:   { label: "Display",                icon: "brightness_medium", hid: "display",   tiles: false, desc: "Backlight slider (only on machines with a backlight)" },
-        sound:     { label: "Sound",                  icon: "volume_up",         hid: "out",       tiles: false, desc: "Volume slider + output device picker" },
-        mic:       { label: "Microphone",             icon: "mic",               hid: "mic",       tiles: false, desc: "Microphone slider + input device picker" },
-        player:    { label: "Now Playing",            icon: "music_note",        hid: "player",    tiles: false, desc: "Shown while a media player is open" } })
+        top:       { label: "Connectivity & toggles", icon: "toggle_on",         hid: "top",       tiles: true },
+        shortcuts: { label: "Shortcuts",              icon: "apps",              hid: "shortcuts", tiles: true },
+        display:   { label: "Display",                icon: "brightness_medium", hid: "display",   tiles: false },
+        sound:     { label: "Sound",                  icon: "volume_up",         hid: "out",       tiles: false },
+        mic:       { label: "Microphone",             icon: "mic",               hid: "mic",       tiles: false },
+        player:    { label: "Now Playing",            icon: "music_note",        hid: "player",    tiles: false } })
 
     function cfg() { return ((Dock.cfg.widgetConfig || {}).quicksettings) || ({}); }
     function hiddenList(c) { return Array.isArray((c || cfg()).hidden) ? (c || cfg()).hidden.map(String) : []; }
