@@ -244,7 +244,7 @@ ShellRoot {
             // animates.
             readonly property string placeKey: [Dock.glass, visible, width, height, Dock.position, Dock.edgeMargin,
                 Dock.sideMargin, Dock.fullWidth, root.sections].join()
-            onPlaceKeyChanged: placeTimer.restart()
+            onPlaceKeyChanged: if (Dock.glass) placeTimer.restart()
             Connections {
                 target: Hyprland
                 enabled: Dock.glass && win.visible
