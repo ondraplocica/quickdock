@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "glass/glass.js" as Glass
 
 // Live view of config/dock.json (falls back to config/dock.default.json). Read `Dock.cfg`; change with `Dock.save({...})`.
 // The file is watched, so hand edits and saves both flow back into `cfg`.
@@ -27,6 +28,12 @@ Singleton {
     readonly property real barOpacity: cfg.opacity !== undefined ? Math.max(0.1, Math.min(1, cfg.opacity)) : 0.62
     // dropdown background opacity (0.6 - 1); the bar/segment fill has its own `opacity`
     readonly property real popOpacity: cfg.popoverOpacity !== undefined ? Math.max(0.6, Math.min(1, cfg.popoverOpacity)) : 0.985
+    // Glass look (off by default). The tints replace the opacities above while it is on; those keys stay untouched,
+    // so turning Glass off gives back the old look.
+    readonly property bool glass: cfg.glass === true
+    readonly property bool glassLive: cfg.glassLive === true
+    readonly property real glassTint: Glass.clamp01(cfg.glassTint, 0.10)
+    readonly property real glassPopTint: Glass.clamp01(cfg.glassPopTint, 0.42)
     readonly property bool square: !!cfg.squareCorners
     readonly property int segSpacing: cfg.spacing !== undefined ? cfg.spacing : 8
     readonly property string dropdownSide: ["below", "above", "auto"].indexOf(cfg.dropdownSide) >= 0 ? cfg.dropdownSide : "below"
@@ -109,5 +116,25 @@ Singleton {
         watchChanges: true
         onFileChanged: reload()
         onLoaded: { try { dock.cfg = JSON.parse(text()); dock.userConfig = true; } catch (e) { console.warn("dock.json:", e); } }
+    }
+
+    // DankMaterialShell's session.json names the wallpaper the glass bar shows through. DMS rewrites it in place, so a
+    // read can catch it half-written: keep the last good parse and stay quiet rather than drop the glass or spam the log.
+    property var dmsSession: null
+    FileView {
+        path: Quickshell.env("HOME") + "/.local/state/DankMaterialShell/session.json"
+        printErrors: false              // only exists with DankMaterialShell
+        watchChanges: true
+        onFileChanged: reload()
+        onLoaded: {
+            try {
+                const j = JSON.parse(text());
+                if (j && typeof j === "object" && !Array.isArray(j)) dock.dmsSession = j;
+            } catch (e) {}
+        }
+    }
+    // Absolute path of the wallpaper behind the bar on that screen (Quickshell screen name), or "" for none.
+    function wallpaperFor(screenName) {
+        return Glass.wallpaperFor(dmsSession, screenName, cfg.glassWallpaper || "", Quickshell.env("HOME"));
     }
 }
