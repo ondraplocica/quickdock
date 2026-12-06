@@ -1,0 +1,38 @@
+.pragma library
+// Pure decisions for the Glass look, kept out of QML so tests/js can run them under node.
+
+// Absolute path of the wallpaper behind the dock on `screen`, or "" when there is none we can use.
+// `session` is DankMaterialShell's parsed session.json (or null); `override` is dock.json's glassWallpaper.
+function wallpaperFor(session, screen, override, home) {
+    function abs(p) { return typeof p === "string" && p.charAt(0) === "/" ? p : ""; }
+    if (typeof override === "string" && override !== "") {
+        if (override.indexOf("~/") === 0) override = home + override.slice(1);
+        return abs(override);
+    }
+    if (!session || typeof session !== "object") return "";
+    // The bar crops the image like DMS's "Fill" mode; any other mode would not line up, so treat it as no wallpaper.
+    const modes = session.monitorWallpaperFillModes;
+    if (modes && typeof modes === "object" && modes[screen] !== undefined && modes[screen] !== "Fill") return "";
+    const perMode = session.perModeWallpaper === true;
+    if (session.perMonitorWallpaper === true) {
+        const map = perMode ? session.monitorWallpapersDark : session.monitorWallpapers;
+        const p = map && typeof map === "object" ? abs(map[screen]) : "";
+        if (p) return p;
+    }
+    // Fall back to the other path only when the first is unset. A colour wallpaper ("#1e1e2e") is a choice, not a gap,
+    // and abs() turns it into "".
+    const first = perMode ? session.wallpaperPathDark : session.wallpaperPath;
+    const other = perMode ? session.wallpaperPath : session.wallpaperPathDark;
+    return abs(first ? first : other);
+}
+
+// Theme brightness from the bar colour (channels 0..1), by Rec. 709 luma.
+function isDark(r, g, b) {
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5;
+}
+
+// A 0..1 setting from config: `def` unless it is a finite number.
+function clamp01(v, def) {
+    if (typeof v !== "number" || !isFinite(v)) return def;
+    return Math.max(0, Math.min(1, v));
+}
