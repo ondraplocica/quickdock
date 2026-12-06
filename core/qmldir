@@ -31,3 +31,5 @@ Toggle 1.0 Toggle.qml
 SetCard 1.0 SetCard.qml
 SetRow 1.0 SetRow.qml
 Job 1.0 Job.qml
+GlassBackdrop 1.0 GlassBackdrop.qml
+GlassPanel 1.0 GlassPanel.qml
