@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 
 // Panel slider (Material You): a tonal track with a flat primary-colour fill; the icon sits inside the fill at the left.
 // Clicking the icon emits iconClicked() (e.g. mute); dragging anywhere else sets the value (0..1).
@@ -16,7 +17,7 @@ Item {
         id: track
         anchors.fill: parent
         radius: height / 2
-        color: QsStyle.trackFill
+        color: QsStyle.onGlass(QsWindow.window) ? QsStyle.trackFillGlass : QsStyle.trackFill
         clip: true
         Rectangle {
             id: fill
