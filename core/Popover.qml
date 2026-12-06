@@ -22,18 +22,30 @@ PopupWindow {
     // 150 ms: the panel opens with today's plain fill instead. A `bare` popover gets the glass surface too.
     readonly property bool glassOn: Theme.glassOn
     // This opening shows glass. Content inside picks its glass fills by it (QsWindow.window.glassShown, see
-    // QsStyle.onGlass); false while it waits for the snapshot and after the plain fallback.
-    readonly property bool glassShown: glassOn && phase === 2
+    // QsStyle.onGlass); false while it waits for the snapshot, after the plain fallback, and if glass was turned off
+    // and on again while open (the new backdrop has no picture), so the plain body comes back.
+    readonly property bool glassShown: glassOn && phase === 2 && !!glassBackdrop && glassBackdrop.ready
     readonly property GlassBackdrop glassBackdrop: backdropLoader.item
     // 0 plain (closed, glass off, or the fallback), 1 waiting for the snapshot, 2 glass
     property int phase: 0
-    // the body is hidden at once (no fade): while waiting for the snapshot, or when another glass dropdown takes one
+    // the body is hidden at once (no fade) while waiting for the snapshot
     property bool cut: false
-    // the panel's screen position and the snapshot area, set on each opening
-    property point place: Qt.point(0, 0)
-    property rect snapRect: Qt.rect(0, 0, 1, 1)
-    // Something that must not be in the snapshot was on screen until now (this panel reopened while fading out, or
-    // another dropdown fading out): wait a moment before asking for the frame.
+    // the window is unmapped at once: another glass dropdown takes its snapshot (unmapping a popup is safe; only a
+    // layer surface destroyed under an open dropdown can crash Hyprland 0.55)
+    property bool gone: false
+    // The panel's top-left relative to the bar window, worked out like Hyprland's positioner (layoutPanel); `place`
+    // is that on the screen. (The popup's own backing window position is Qt's guess, which can be 1 px off.)
+    property point offset: Qt.point(0, 0)
+    // the anchor rect in bar window pixels, taken at opening: the popup does not follow the anchor's own moves (hover
+    // lift, a compact bar's width animation)
+    property rect anchorRect: Qt.rect(0, 0, 0, 0)
+    readonly property point place: ghost.bar && ghost.bar.scrX !== undefined
+        ? Qt.point(ghost.bar.scrX + offset.x, ghost.bar.scrY + offset.y) : offset
+    // the snapshot area: the panel while it is open or waiting, a 1 px stub while closed
+    property bool snapping: false
+    readonly property rect snapRect: snapping ? Qt.rect(place.x, place.y, width, height) : Qt.rect(0, 0, 1, 1)
+    // Something of this panel that must not be in the snapshot was on screen until now (reopened while fading out):
+    // wait a moment before asking for the frame.
     property bool settleNeeded: false
     // The backdrop's frame on its way may show something that must not be in it (asked for before the fallback
     // opened the plain panel, or before a fading dropdown vanished): never show it, take a new one once it is in.
@@ -59,7 +71,7 @@ PopupWindow {
     implicitWidth: Math.round(panelWidth * Dock.dropScale)
     implicitHeight: Math.round(panelHeight * Dock.dropScale)
     color: "transparent"
-    visible: open || hideTimer.running
+    visible: (open || hideTimer.running) && !gone
     onOpenChanged: {
         if (open) {
             beginOpen();
@@ -85,12 +97,12 @@ PopupWindow {
         target: Dock
         function onCloseAll() { pop.open = false; }
         // Another dropdown opens with glass. One still open would be closed by its focus grab a moment later, after
-        // the snapshot, and leave a ghost in it: close it now. Either way it vanishes at once instead of fading.
+        // the snapshot, and leave a ghost in it: close it now. Either way it is unmapped at once instead of fading,
+        // before the other one asks for its frame.
         function onGlassSnapshot(from) {
             if (from === pop || !pop.visible) return;
             pop.open = false;
-            pop.cut = true;
-            from.settleNeeded = true;
+            pop.gone = true;
         }
     }
     Timer {
@@ -100,30 +112,26 @@ PopupWindow {
             if (pop.open) return;
             pop.phase = 0;
             pop.cut = false;
+            pop.gone = false;
             pop.retake = false;
-            pop.snapRect = Qt.rect(0, 0, 1, 1);
+            pop.snapping = false;
             if (pop.glassBackdrop) pop.glassBackdrop.release();
         }
     }
     HyprlandFocusGrab { windows: [pop]; active: pop.open; onCleared: pop.open = false }
 
-    // The panel moves while open when its size changes (content that loads late, a module that opens) or the bar
-    // moves it. The snapshot already holds the whole screen as it was, so only the place and the crop follow.
-    readonly property string placeKey: open && phase !== 0 ? [width, height, anchorKey()].join() : ""
-    onPlaceKeyChanged: if (placeKey !== "") placePanel()
-    // touches every geometry the anchor's place depends on, so a binding that calls it follows them
-    function anchorKey() {
-        let k = 0;
-        for (let p = ghost; p; p = p.parent) k += p.x + p.y + p.width + p.height + p.scale;
-        const bar = ghost.bar;
-        return bar && bar.scrX !== undefined ? k + bar.scrX + bar.scrY : k;
-    }
+    // The panel moves while open when its size changes (content that loads late, a module that opens) and the
+    // compositor places it again. The snapshot already holds the whole screen as it was, so only the place and the
+    // crop follow.
+    readonly property string sizeKey: snapping ? width + "x" + height : ""
+    onSizeKeyChanged: if (snapping) layoutPanel()
 
     function beginOpen() {
         hideTimer.stop();
         settleTimer.stop();
         fallback.stop();
         retake = false;
+        gone = false;
         if (!glassOn || !placePanel()) {
             cut = false;
             phase = 0;
@@ -132,6 +140,7 @@ PopupWindow {
         settleNeeded = body.visible && body.opacity > 0.01;
         cut = true;
         phase = 1;
+        snapping = true;
         Dock.glassSnapshot(pop);
         if (!settleNeeded) {
             takeSnapshot();
@@ -153,10 +162,13 @@ PopupWindow {
             return;
         }
         bd.capture();
+        staleSnap = false;
         snapBusy = bd.pending;
     }
     function snapshotIn() {
-        if (phase !== 1 || !open || retake) return;
+        // a frame from before (staleSnap) is never shown; a fresh capture follows: takeSnapshot() after the settle
+        // wait, or snapshotPendingChanged() with retake
+        if (phase !== 1 || !open || retake || staleSnap) return;
         fallback.stop();
         cut = false;
         phase = 2;
@@ -173,27 +185,43 @@ PopupWindow {
             snapBusy = bd.pending;
         }
     }
-    // Where the panel opens on the screen, in screen pixels: the popup positioner's result (anchor edge and gravity,
-    // flipped if it does not fit, slid inside the screen), from the bar window's screen position. False if this
-    // popover does not hang from a bar window.
+    // Takes the anchor rect for this opening and places the panel. False if this popover does not hang from a bar
+    // window.
     function placePanel() {
         const bar = ghost.bar;
         if (!bar || bar.scrX === undefined || !bar.screen) return false;
-        // the anchor rect goes out with its edges rounded to whole pixels; Hyprland centres on it and rounds
+        // Quickshell sends the anchor rect through QRectF::toRect(): edges rounded with qRound (halves away from 0)
+        const qRound = v => v >= 0 ? Math.floor(v + 0.5) : -Math.floor(0.5 - v);
         const r = ghost.mapToItem(null, 0, 0, ghost.width, ghost.height);
-        const ax = Math.round(r.x), ay = Math.round(r.y);
-        const aw = Math.round(r.x + r.width) - ax, ah = Math.round(r.y + r.height) - ay;
-        const sw = bar.screen.width, sh = bar.screen.height;
+        const ax = qRound(r.x), ay = qRound(r.y);
+        anchorRect = Qt.rect(ax, ay, qRound(r.x + r.width) - ax, qRound(r.y + r.height) - ay);
+        layoutPanel();
+        return true;
+    }
+    // Where the panel opens, as Hyprland 0.55's positioner does it (XDGShell.cpp, CXDGPositionerRules::getPosition):
+    // anchor edge and gravity, inside the screen shrunk by 4 px, flipped only if the other side has more room, then
+    // slid inside on both axes.
+    function layoutPanel() {
+        const bar = ghost.bar;
+        if (!bar || bar.scrX === undefined || !bar.screen) return;
+        const ax = anchorRect.x + bar.scrX, ay = anchorRect.y + bar.scrY;
+        const aw = anchorRect.width, ah = anchorRect.height;
+        const left = 4, top = 4, right = bar.screen.width - 4, bottom = bar.screen.height - 4;
         const w = pop.width, h = pop.height;
+        // Hyprland centres on the anchor and rounds
         let x = Math.round(ax + aw / 2 - w / 2);
         const above = ay - h, below = ay + ah;
         let y = Dock.popBelow ? below : above;
-        if (Dock.popBelow && bar.scrY + y + h > sh) y = above;
-        else if (!Dock.popBelow && bar.scrY + y < 0) y = below;
-        x = Math.max(-bar.scrX, Math.min(sw - bar.scrX - w, x));
-        place = Qt.point(bar.scrX + x, bar.scrY + y);
-        snapRect = Qt.rect(place.x, place.y, w, h);
-        return true;
+        if (y < top || y + h > bottom) {
+            const roomAbove = ay - top, roomBelow = bottom - (ay + ah);
+            if (Dock.popBelow && roomAbove > roomBelow) y = above;
+            else if (!Dock.popBelow && roomBelow > roomAbove) y = below;
+        }
+        if (x < left) x = left;
+        else if (x + w > right) x = right - w;
+        if (y < top) y = top;
+        else if (y + h > bottom) y = bottom - h;
+        offset = Qt.point(x - bar.scrX, y - bar.scrY);
     }
     // Screen position and scale of `item`'s top-left corner, for a GlassPanel in this popover (the open animation
     // scales the body, the content is scaled by Dock.dropScale).
@@ -207,7 +235,7 @@ PopupWindow {
         return { x: place.x + m.x, y: place.y + m.y, s: s };
     }
 
-    // a closing dropdown that vanished at once (or this one, reopened) needs a frame on screen before the snapshot
+    // this panel, reopened while fading out, needs a frame without it on screen before the snapshot
     Timer { id: settleTimer; interval: 50; onTriggered: pop.takeSnapshot() }
     Timer {
         id: fallback
