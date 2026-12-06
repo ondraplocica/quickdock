@@ -53,6 +53,8 @@ PopupWindow {
     property bool retake: false
     // mirrors glassBackdrop.pending, one event later, so the backdrop is not dropped from inside its own signal
     property bool snapBusy: false
+    // the backdrop's window captures still let go of their sources (live glass)
+    property bool liveBusy: false
     // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible.
     // GLASS_NO_SNAPSHOT=1 (VM tests only): never take the snapshot, so every opening shows the plain fallback.
     readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
@@ -249,13 +251,23 @@ PopupWindow {
         }
     }
 
-    // The snapshot (nothing is created while glass is off). Kept while a frame is on its way, even if glass goes off.
+    // The snapshot (nothing is created while glass is off). Kept while a frame is on its way, even if glass goes off,
+    // and in live mode until its window captures have let go (busy).
+    // Live glass: each opening still starts on the snapshot, so the panel shows at once and without a hole where a
+    // window has no frame yet; the live picture (the wallpaper and the windows behind, captured while the panel is
+    // open) takes over once every window behind has a frame. The plain fallback stays as it is.
     Loader {
         id: backdropLoader
-        active: pop.glassOn || pop.snapBusy
+        active: pop.glassOn || pop.snapBusy || pop.liveBusy
         sourceComponent: GlassBackdrop {
             screen: ghost.bar ? ghost.bar.screen : null
-            mode: "snapshot"
+            mode: Dock.glassLive ? "live" : "snapshot"
+            snapshotFirst: true
+            shown: pop.glassOn && pop.open && pop.phase !== 0
+            name: pop.target && pop.target.instanceId ? pop.target.instanceId : "dropdown"
+            // loaded only for an opening (the image comes from the cache the bar's backdrop filled)
+            wallpaper: Dock.glassLive && pop.snapping && ghost.bar && ghost.bar.screen
+                ? Dock.wallpaperFor(ghost.bar.screen.name) : ""
             region: pop.snapRect
             blur: pop.glassNeutral ? 0 : 22
         }
@@ -264,6 +276,7 @@ PopupWindow {
         target: pop.glassBackdrop
         function onCaptured() { pop.snapshotIn(); }
         function onPendingChanged() { Qt.callLater(pop.snapshotPendingChanged); }
+        function onBusyChanged() { pop.liveBusy = pop.glassBackdrop.busy; }
     }
 
     Rectangle {
