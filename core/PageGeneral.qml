@@ -7,6 +7,8 @@ Item {
     property var host: null
 
     function save(patch) { Dock.save(patch); }
+    // the sides used to follow the edge gap; pin them the first time the edge changes so the two stay independent
+    function setEdge(v) { save(Dock.cfg.sideMargin === undefined ? { margin: v, sideMargin: Dock.sideMargin } : { margin: v }); }
     function round2(v) { return Math.round(v * 100) / 100; }
 
     // Split the current segments into left / centre / right zones (first segment left, latter half right).
@@ -62,10 +64,14 @@ Item {
                     Segmented { itemWidth: 110; current: Dock.fullWidth ? "full" : "fit"
                         options: [ { l: "Fit", v: "fit", i: "pill" }, { l: "Full width", v: "full", i: "width_full" } ]
                         onPicked: v => pg.save({ fullWidth: v === "full" }) } }
-                SetRow { label: "Edge distance"
+                SetRow { label: Dock.atTop ? "Top distance" : "Bottom distance"
                     Step { valueText: Dock.edgeMargin + " px"
-                        onMinus: pg.save({ margin: Math.max(0, Dock.edgeMargin - 2) })
-                        onPlus: pg.save({ margin: Math.min(80, Dock.edgeMargin + 2) }) } }
+                        onMinus: pg.setEdge(Math.max(0, Dock.edgeMargin - 2))
+                        onPlus: pg.setEdge(Math.min(80, Dock.edgeMargin + 2)) } }
+                SetRow { label: "Side distance"; visible: Dock.hasSides
+                    Step { valueText: Dock.sideMargin + " px"
+                        onMinus: pg.save({ sideMargin: Math.max(0, Dock.sideMargin - 2) })
+                        onPlus: pg.save({ sideMargin: Math.min(400, Dock.sideMargin + 2) }) } }
                 SetRow { label: "Reserve space"
                     Toggle { checked: !!Dock.cfg.reserveSpace; onToggled: v => pg.save({ reserveSpace: v }) } }
             }

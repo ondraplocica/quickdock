@@ -16,6 +16,9 @@ Singleton {
     // dropdownScale is independent; until you set it, dropdowns follow the bar scale
     readonly property real dropScale: Math.max(0.7, Math.min(1.8, cfg.dropdownScale !== undefined ? cfg.dropdownScale : uiScale))
     readonly property real edgeMargin: cfg.margin !== undefined ? cfg.margin : (cfg.marginBottom !== undefined ? cfg.marginBottom : 14)
+    // left / right gap; only used when the bar spans the screen (sections layout, not full width). Falls back to the edge gap.
+    readonly property real sideMargin: cfg.sideMargin !== undefined ? cfg.sideMargin : edgeMargin
+    readonly property bool hasSides: cfg.layout === "sections" && !fullWidth
     readonly property bool fullWidth: !!cfg.fullWidth
 
     readonly property string style: ["bar", "segments", "pills"].indexOf(cfg.style) >= 0 ? cfg.style : "bar"
