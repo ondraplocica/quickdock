@@ -183,14 +183,14 @@ Singleton {
         case "vpn": run(["tailscale", vpnOn ? "down" : "up"]); later(); break;
         case "awake": awakeProc.running = !awakeProc.running; break;
         case "protonpass":
-            run([protonScript]);
+            Dock.launch([protonScript]);       // may start the Proton Pass app
             run(["sh", "-c", "sleep 0.7; " + placer + " \"me\\.proton\\.Pass\" 881 760"]); break;
         case "notifications": run(["dms", "ipc", "call", "notifications", "toggle"]); break;
         default: {
             const u = userTile(id);
             if (u) {   // tile from quick-tiles.json
                 const ref = tileRefs[id];
-                if (u.state && ref) { if (!ref.act.running) ref.act.running = true; } else run(u.toggle);
+                if (u.state && ref) { if (!ref.act.running) ref.act.running = true; } else Dock.launch(u.toggle);
                 if (u.place) run(["sh", "-c", "sleep 0.7; " + placer + " \"" + u.place.cls + "\" " + u.place.w + " " + u.place.h]);
                 break;
             }

@@ -121,7 +121,7 @@ Tile {
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: modelData.repo; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10 } }
                     Text { anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter } text: w.ago(modelData.updated); color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 }
                     MouseArea { id: pm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { Quickshell.execDetached(["xdg-open", modelData.url]); pop.open = false; } }
+                        onClicked: { Dock.launch(["xdg-open", modelData.url]); pop.open = false; } }
                 }
             }
         }

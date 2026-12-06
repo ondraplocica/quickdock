@@ -80,7 +80,7 @@ out.sort(key=lambda x:x['t'],reverse=True); print(json.dumps(out[:10]))`]
                                 color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 } }
                     }
                     MouseArea { id: ma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: { Quickshell.execDetached(["xdg-open", modelData.path]); pop.open = false; } }
+                        onClicked: { Dock.launch(["xdg-open", modelData.path]); pop.open = false; } }
                 }
             }
         }

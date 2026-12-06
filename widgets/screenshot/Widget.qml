@@ -21,7 +21,7 @@ Tile {
         else if (mode === "region") c = 'grim -g "$(slurp)" - | wl-copy';
         else if (mode === "window") c = 'grim -g "$(hyprctl activewindow -j | jq -r \'"\\(.at[0]),\\(.at[1]) \\(.size[0])x\\(.size[1])"\')" - | wl-copy';
         else c = "grim - | wl-copy";
-        Quickshell.execDetached(["sh", "-c", "sleep 0.45; " + c]);
+        Dock.launch(["sh", "-c", "sleep 0.45; " + c]);
     }
     Process { id: last; command: ["sh", "-c", "ls -t " + w.dir.replace("~", "$HOME") + "/* 2>/dev/null | head -1"]
         stdout: StdioCollector { onStreamFinished: w.lastShot = text.trim() } }
@@ -59,7 +59,7 @@ Tile {
                     opacity: status === Image.Ready ? 1 : 0; Behavior on opacity { NumberAnimation { duration: 300 } } }
                 Text { anchors { left: parent.left; bottom: parent.bottom; margins: 8 } text: "Last screenshot, click to open"
                     color: "white"; font.family: Theme.font; font.pixelSize: 11; style: Text.Outline; styleColor: "#99000000" }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["xdg-open", w.lastShot]) }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Dock.launch(["xdg-open", w.lastShot]) }
             }
         }
     }
