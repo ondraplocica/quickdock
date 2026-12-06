@@ -26,6 +26,19 @@ Item {
         readonly property real light: Math.min(1, g.rim / 0.45)
         anchors.fill: parent
         visible: g.backdrop !== null && g.backdrop.ready
+        // The shader is costly (many backdrop samples per pixel). Rendered into a layer, a redraw of the window around
+        // it (a clock tick, an animated icon) reuses the result; the shader runs again only when one of its inputs or
+        // the backdrop texture changes. The layer has one texel per device pixel. Only where the panel covers whole
+        // device pixels: elsewhere (a bar scale such as 0.8, a scale animation) the layer would be resampled and the
+        // glass would move by a fraction of a pixel, so the shader draws straight to the window as before.
+        layer.enabled: aligned
+        layer.smooth: false
+        layer.textureSize: Qt.size(Math.max(1, Math.round(width * unit * px)),
+            Math.max(1, Math.round(height * unit * px)))
+        readonly property real px: g.backdrop && g.backdrop.pxScale > 0 ? g.backdrop.pxScale : 1
+        readonly property bool aligned: whole(width * unit * px) && whole(height * unit * px) && whole(g.screenX * px)
+            && whole(g.screenY * px)
+        function whole(v) { return Math.abs(v - Math.round(v)) < 0.01; }
         fragmentShader: Qt.resolvedUrl("glass/liquidglass.frag.qsb")
         property variant src: g.backdrop ? g.backdrop.texture : null
         property vector2d itemSize: Qt.vector2d(width, height)

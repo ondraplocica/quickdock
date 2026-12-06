@@ -22,7 +22,8 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 //
-// quickdock: MACSHELL_* environment names renamed QUICKDOCK_*; otherwise MacShell's file as it is.
+// quickdock: MACSHELL_* environment names renamed QUICKDOCK_*; `paused` and `keepMs` added. Changed lines are marked
+// "quickdock:".
 // GlassCapture — a SafeCapture for the glass backdrops (bar menus, Control Center, Dock) that never lets the wallpaper show where a
 // window is.
 //
@@ -56,7 +57,12 @@ Item {
     // still for settleMs the stream simply carries on from a capture that is still alive. Position-only changes (dragging) never pause.
     property int settleMs: 45
     readonly property bool settling: settleT.running
-    readonly property bool armed: cap.armed && !settling
+    // quickdock: the owner pauses every capture while windows are laid out again (see GlassBackdrop): no frame is
+    // asked for and no capture is created or rebuilt meanwhile
+    property bool paused: false
+    // quickdock: how often the kept last frame is refreshed (MacShell: 1 s). Each refresh redraws the whole backdrop.
+    property int keepMs: 1000
+    readonly property bool armed: cap.armed && !settling && !paused
     readonly property bool hasContent: cap.hasContent === true
     readonly property var held: cap.held
     readonly property bool dead: cap.dead
@@ -64,10 +70,10 @@ Item {
     readonly property bool reviving: cap.reviving
     readonly property bool keeping: keep.on && !(cap.hasContent === true && !fading)     // the kept frame is what is on screen
 
-    function snap() { if (!settling) cap.snap(); }
+    function snap() { if (!settling && !paused) cap.snap(); }     // quickdock: && !paused
     function heal() { cap.heal(); }
-    function nudge() { if (!settling) cap.nudge(); }
-    function kick() { if (!settling) cap.kick(); }
+    function nudge() { if (!settling && !paused) cap.nudge(); }     // quickdock: && !paused
+    function kick() { if (!settling && !paused) cap.kick(); }     // quickdock: && !paused
 
     property real lastW: 0
     property real lastH: 0
@@ -126,7 +132,7 @@ Item {
 
     Timer {
         id: keepT
-        interval: 1000; repeat: true; triggeredOnStart: true
+        interval: glassCap.keepMs; repeat: true; triggeredOnStart: true     // quickdock: keepMs
         running: keep.on && glassCap.glassOn && cap.hasContent === true && !glassCap.fading && cap.want !== null && glassCap.visible
         onTriggered: keep.scheduleUpdate()
     }
@@ -135,7 +141,7 @@ Item {
         id: cap
         anchors.fill: parent
         wantLive: glassCap.wantLive && !glassCap.settling
-        hold: glassCap.settling
+        hold: glassCap.settling || glassCap.paused     // quickdock: || paused
         opacity: glassCap.fadeIn
     }
 
