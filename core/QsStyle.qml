@@ -33,6 +33,13 @@ Singleton {
     readonly property color cardOn: withAlpha(_cardOn, alpha + 0.15)
     readonly property color iconBg: withAlpha(_icon, alpha + 0.20)
     readonly property color trackFill: withAlpha(_icon, alpha + 0.20)
+    // the same surfaces on a glass dropdown: faint washes, so the glass shows through. Only for content of a popover
+    // that shows glass right now: pick them with onGlass(QsWindow.window); everywhere else (the settings window, a
+    // dropdown on its plain fallback) the surfaces above stay.
+    function onGlass(win) { return !!win && win.glassShown === true; }
+    readonly property color cardGlass: Theme.glassDark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.05)
+    readonly property color iconBgGlass: Theme.glassDark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
+    readonly property color trackFillGlass: Theme.glassDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.10)
 
     // ink
     readonly property color accent: Theme.accent
