@@ -33,3 +33,4 @@ SetRow 1.0 SetRow.qml
 Job 1.0 Job.qml
 GlassBackdrop 1.0 GlassBackdrop.qml
 GlassPanel 1.0 GlassPanel.qml
+BarGlass 1.0 BarGlass.qml
