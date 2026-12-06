@@ -36,3 +36,27 @@ function clamp01(v, def) {
     if (typeof v !== "number" || !isFinite(v)) return def;
     return Math.max(0, Math.min(1, v));
 }
+
+// Whether live glass can run safely, from `hyprctl getoption animations:enabled -j` (opt) and `hyprctl animations -j`
+// (anims: [ [ { name, overridden, enabled, speed }, ... ], beziers ]). A closed window stays in Hyprland until its
+// close animations end; with no close animation, a capture request that crosses the window's `closed` event on the
+// socket is never created on Hyprland's side and ends the dock's Wayland connection later. So live glass needs
+// animations on, and both the window close (windowsOut) and the fade out (fadeOut) animating. An entry that is not
+// overridden inherits from its parent (windowsOut -> windows -> global, fadeOut -> fade -> global). Anything unreadable
+// counts as not available.
+function liveGlassAvailable(opt, anims) {
+    if (!opt || typeof opt !== "object" || opt.int !== 1) return false;
+    const list = Array.isArray(anims) && Array.isArray(anims[0]) ? anims[0] : null;
+    if (!list) return false;
+    const byName = {};
+    for (const a of list) if (a && typeof a.name === "string") byName[a.name] = a;
+    function animates(chain) {
+        for (const n of chain) {
+            const a = byName[n];
+            if (!a || a.overridden !== true) continue;
+            return a.enabled === true && typeof a.speed === "number" && a.speed > 0;
+        }
+        return false;
+    }
+    return animates(["windowsOut", "windows", "global"]) && animates(["fadeOut", "fade", "global"]);
+}

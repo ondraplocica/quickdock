@@ -1,12 +1,15 @@
 # Third-party notes
 
-quickdock is MIT licensed (see LICENSE). Two pieces of third-party code are bundled:
+quickdock is MIT licensed (see LICENSE). Three pieces of third-party code are bundled:
 
 * `widgets/claude/get-claude-usage`, from the claudeCodeUsage plugin by Nicolas Bellamy (MIT, licence text in
   `widgets/claude/LICENSE.claudeCodeUsage`).
 * `core/glass/liquidglass.frag` (and its compiled `.qsb`), MacShell's Liquid Glass shader
   ([0-ss/MacShell](https://github.com/0-ss/MacShell), MIT, Copyright (c) 2026 Rickky, licence text in the file's header).
   quickdock's changes are marked `quickdock:` in the file.
+* `core/glass/SafeCapture.qml`, `core/glass/GlassCapture.qml` and `core/glass/CaptureGate.js`, MacShell's window
+  capture guards for live glass ([0-ss/MacShell](https://github.com/0-ss/MacShell), MIT, Copyright (c) 2026 Rickky,
+  licence text in each file's header). quickdock's changes are marked `quickdock:` in the files.
 
 No third-party fonts or images are bundled. quickdock relies on, but does not include:
 

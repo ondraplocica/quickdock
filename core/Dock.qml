@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
 import "glass/glass.js" as Glass
 
 // Live view of config/dock.json (falls back to config/dock.default.json). Read `Dock.cfg`; change with `Dock.save({...})`.
@@ -32,6 +33,35 @@ Singleton {
     // so turning Glass off gives back the old look.
     readonly property bool glass: cfg.glass === true
     readonly property bool glassLive: cfg.glassLive === true
+    // Live glass runs only where it is safe (Glass.liveGlassAvailable: Hyprland's close animations on); the settings
+    // hide its toggle otherwise. Checked while Glass is on: when it turns on, on configreloaded, when Settings ->
+    // General opens, and every 10 s while live glass is on (`hyprctl keyword` sends no event).
+    property bool liveGlassAvailable: false
+    readonly property bool liveGlass: glass && glassLive && liveGlassAvailable
+    function checkLiveGlass() { if (glass && !animProc.running) animProc.running = true; }
+    onGlassChanged: checkLiveGlass()
+    Process {
+        id: animProc
+        command: ["sh", "-c", "printf '{\"o\":'; hyprctl getoption animations:enabled -j; printf ',\"a\":';"
+            + " hyprctl animations -j; printf '}'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                let ok = false;
+                try {
+                    const j = JSON.parse(text);
+                    ok = Glass.liveGlassAvailable(j.o, j.a);
+                } catch (e) {}
+                dock.liveGlassAvailable = ok;
+            }
+        }
+    }
+    Timer { running: dock.glass && dock.glassLive; interval: 10000; repeat: true; triggeredOnStart: true
+        onTriggered: dock.checkLiveGlass() }
+    Connections {
+        target: Hyprland
+        enabled: dock.glass
+        function onRawEvent(event) { if (event.name === "configreloaded") dock.checkLiveGlass(); }
+    }
     readonly property real glassTint: Glass.clamp01(cfg.glassTint, 0.10)
     readonly property real glassPopTint: Glass.clamp01(cfg.glassPopTint, 0.42)
     readonly property bool square: !!cfg.squareCorners

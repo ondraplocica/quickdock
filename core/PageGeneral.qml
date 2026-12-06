@@ -5,6 +5,8 @@ import Quickshell
 Item {
     id: pg
     property var host: null
+    // the Live glass row shows only where live glass can run; with it off, nothing else re-checks a runtime change
+    Component.onCompleted: Dock.checkLiveGlass()
 
     function save(patch) { Dock.save(patch); }
     // the sides used to follow the edge gap; pin them the first time the edge changes so the two stay independent
@@ -95,7 +97,7 @@ Item {
                         onPicked: v => pg.save({ style: v }) } }
                 SetRow { label: "Glass"
                     Toggle { checked: Dock.glass; onToggled: v => pg.save({ glass: v }) } }
-                SetRow { label: "Live glass"; visible: Dock.glass
+                SetRow { label: "Live glass"; visible: Dock.glass && Dock.liveGlassAvailable
                     Toggle { checked: Dock.glassLive; onToggled: v => pg.save({ glassLive: v }) } }
                 SetRow { label: "Corners"
                     Segmented { itemWidth: 110; current: Dock.square ? "square" : "round"
