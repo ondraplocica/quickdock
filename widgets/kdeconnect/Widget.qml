@@ -68,7 +68,7 @@ Tile {
         if (/\.(apk)$/i.test(n)) return "android";
         return "draft";
     }
-    function openFolder() { Quickshell.execDetached(["xdg-open", folder]); }
+    function openFolder() { Dock.launch(["xdg-open", folder]); }
 
     DirModel { id: files; path: w.folder
         onReadyChanged: if (ready && w.seen < 0) w.seen = count }
@@ -183,7 +183,7 @@ Tile {
                             Text { width: parent.width; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: fr.fileName; color: Theme.text; font.family: Theme.font; font.pixelSize: 12; font.weight: Font.Medium }
                             Text { text: w.size(fr.fileSize) + " · " + w.ago(fr.fileModified); color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10 } }
                         MouseArea { id: fm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: Quickshell.execDetached(["xdg-open", fr.filePath]) }
+                            onClicked: Dock.launch(["xdg-open", fr.filePath]) }
                     } }
             }
         }

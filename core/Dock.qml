@@ -19,6 +19,8 @@ Singleton {
     // left / right gap; only used when the bar spans the screen (sections layout, not full width). Falls back to the edge gap.
     readonly property real sideMargin: cfg.sideMargin !== undefined ? cfg.sideMargin : edgeMargin
     readonly property bool hasSides: cfg.layout === "sections" && !fullWidth
+    // extra space between the bar and app windows; only used with reserveSpace
+    readonly property real appGap: typeof cfg.appGap === "number" ? Math.max(0, cfg.appGap) : 0
     readonly property bool fullWidth: !!cfg.fullWidth
 
     readonly property string style: ["bar", "segments", "pills"].indexOf(cfg.style) >= 0 ? cfg.style : "bar"
@@ -64,6 +66,19 @@ Singleton {
         onExited: code => dock.canRestart = code === 0 }
     function restart() { closeAll(); restartTimer.restart(); }
     Timer { id: restartTimer; interval: 800; onTriggered: Quickshell.execDetached(["systemctl", "--user", "restart", "quickdock"]) }
+    // Start what the user opens (an app, a file or URL, a user command, a clipboard owner like wl-copy) in its own systemd
+    // scope. A plain Quickshell.execDetached child stays in quickdock.service, and restarting the service stops every
+    // process in it, apps included. Short helper calls (hyprctl, notify-send, dms ipc) can stay on execDetached.
+    // The shell decides at launch time, so there is no startup race and systems without systemd still work.
+    readonly property string _scoped: 'if command -v systemd-run >/dev/null 2>&1 && [ -n "$XDG_RUNTIME_DIR" ]; then '
+        + 'exec systemd-run --user --scope --collect --quiet -- "$@"; else exec "$@"; fi'
+    function launch(cmd, workDir) {
+        if (!cmd || !cmd.length) return;
+        const c = ["sh", "-c", _scoped, "sh"].concat(Array.prototype.map.call(cmd, String));   // cmd may be a QStringList
+        Quickshell.execDetached(workDir ? { command: c, workingDirectory: workDir } : c);
+    }
+    // a DesktopEntry or DesktopAction (instead of entry.execute(), which starts it inside the service)
+    function launchEntry(e) { if (e) launch(e.command, e.workingDirectory || ""); }
     // Merge into one widget's block of widgetConfig and save.
     function saveWidget(id, patch) {
         const wc = Object.assign({}, cfg.widgetConfig || {});

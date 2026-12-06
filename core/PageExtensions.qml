@@ -221,8 +221,8 @@ Item {
                 PillButton { visible: pg.instances.length === 0; primary: true; icon: "add"; text: "Add to bar"; onClicked: pg.addToBar(pg.selected) }
                 PillButton { visible: pg.instances.indexOf(pg.instance) >= 0; icon: "remove"; text: "Remove from bar"; onClicked: pg.removeFromBar(pg.instance) }
                 PillButton { visible: pg.instances.length > 0; icon: "dashboard_customize"; text: "Arrange on the bar"; onClicked: if (pg.host) pg.host.go("bar", "") }
-                PillButton { icon: "folder_open"; text: "Open folder"; onClicked: Quickshell.execDetached(["xdg-open", pg.m.dir]) }
-                PillButton { visible: pg.m && pg.m.source !== "builtin"; icon: "code"; text: "Edit Widget.qml"; onClicked: Quickshell.execDetached(["xdg-open", pg.m.dir + "/Widget.qml"]) }
+                PillButton { icon: "folder_open"; text: "Open folder"; onClicked: Dock.launch(["xdg-open", pg.m.dir]) }
+                PillButton { visible: pg.m && pg.m.source !== "builtin"; icon: "code"; text: "Edit Widget.qml"; onClicked: Dock.launch(["xdg-open", pg.m.dir + "/Widget.qml"]) }
                 // an editable copy in ~/.config/quickdock/widgets that replaces the built-in one (no more git pull updates)
                 PillButton { visible: pg.m && pg.m.source === "builtin"; icon: "edit_note"; text: "Customise"
                     onClicked: pg.run(["customize", pg.selected], o => pg.report(o)) }
@@ -239,7 +239,7 @@ Item {
                 spacing: 10
                 PillButton { visible: pg.needsRestart && Dock.canRestart; primary: true; icon: "restart_alt"; text: "Restart dock"; onClicked: Dock.restart() }
                 PillButton { visible: pg.needsRestart && !Dock.canRestart; icon: "content_copy"; text: "Copy restart command"
-                    onClicked: Quickshell.execDetached(["wl-copy", "systemctl --user restart quickdock"]) }
+                    onClicked: Dock.launch(["wl-copy", "systemctl --user restart quickdock"]) }
                 Text { anchors.verticalCenter: parent.verticalCenter; text: pg.msg; textFormat: Text.PlainText; color: Theme.bad; font.family: Theme.font; font.pixelSize: 12 }
             }
 

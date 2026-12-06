@@ -398,7 +398,7 @@ Tile {
                                 Icon { name: modelData.i; size: 17; color: Theme.accent }
                                 Text { text: modelData.l; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 12 } }
                             MouseArea { id: pm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: { pop.open = false; w.run(modelData.c); } }
+                                onClicked: { pop.open = false; Dock.launch(modelData.c); } }
                         }
                     }
                 }

@@ -169,7 +169,7 @@ ShellRoot {
             margins.top: Dock.atTop ? Dock.edgeMargin : 0
             // reserveSpace: true keeps windows from sitting under the dock (like a bar).
             // The layer-shell margin is added by the compositor, so the zone is just the height.
-            exclusiveZone: root.cfg.reserveSpace ? implicitHeight : 0
+            exclusiveZone: root.cfg.reserveSpace ? implicitHeight + Dock.appGap : 0     // appGap: space left before app windows
             color: "transparent"
 
             readonly property real contentW: row.implicitWidth + (Dock.style === "bar" ? 2 * Theme.gap : 0)
