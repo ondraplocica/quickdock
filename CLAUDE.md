@@ -26,6 +26,9 @@ Cut taglines, helper text and secondary labels. If a screen needs them to make s
 - Settings window: `core/Settings.qml` (sidebar + lazy Loaders), with one file per page: `core/Page{General,Bar,Quick,
   Theme,Extensions,Accounts}.qml`. Shared controls: `SetCard`, `SetRow`, `PillButton`, `Field`, `TextBox`, `Toggle`,
   `Stepper`, `Segmented`. Colours come from `Theme` / `QsStyle`, which derive from `Themes` (presets + user themes).
+- Glass (`Dock.glass`): `core/GlassBackdrop.qml` (one blurred picture of what is behind a window: wallpaper, snapshot or
+  live window captures) and `core/GlassPanel.qml` (one glass shape). The shader is `core/glass/liquidglass.frag`; after
+  editing it, rebuild the `.qsb` with `scripts/build-shaders.sh` and commit both. Glass off must look exactly as before.
 - Helpers: `scripts/extensions.py` (widget list / customise / create) and `scripts/accounts.py` (sign-ins and
   credentials), run through `core/Job.qml`.
 - Open apps, files, URLs, user commands and `wl-copy` with `Dock.launch(cmd)` / `Dock.launchEntry(entry)`, never
