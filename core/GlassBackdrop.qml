@@ -6,6 +6,9 @@ import Quickshell.Hyprland
 import "glass"
 import "glass/CaptureGate.js" as Gate
 
+// The live layer (the window list and its captures, the pause on failing captures) is adapted from MacShell
+// (https://github.com/0-ss/MacShell), MIT License, Copyright (c) 2026 Rickky; licence text in glass/SafeCapture.qml.
+//
 // The blurred picture of what is behind the glass in one window. Put one in each window that has glass; every
 // GlassPanel in that window samples this texture at its own offset, so the costly blur runs once per window.
 //   wallpaper: the wallpaper image, laid out as the wallpaper layer shows it (crop to cover the screen)
