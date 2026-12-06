@@ -64,11 +64,14 @@ Tile {
     Row {
         id: row
         anchors.centerIn: parent; spacing: 8
-        Icon { anchors.verticalCenter: parent.verticalCenter; size: 28; color: Theme.accent
+        Icon { id: wxIcon; anchors.verticalCenter: parent.verticalCenter; size: 28; color: Theme.accent
             name: w.ok ? w.icon(w.wx.current.weather_code, w.wx.current.is_day) : "cloud_off"
-            SequentialAnimation on rotation { loops: Animation.Infinite; running: true
+            // wobble only on hover: an endless animation redraws the whole bar every frame
+            SequentialAnimation on rotation { loops: Animation.Infinite; running: w.hovered
+                onRunningChanged: if (!running) settle.start()
                 NumberAnimation { to: 6; duration: 2600; easing.type: Easing.InOutSine }
-                NumberAnimation { to: -6; duration: 2600; easing.type: Easing.InOutSine } } }
+                NumberAnimation { to: -6; duration: 2600; easing.type: Easing.InOutSine } }
+            NumberAnimation { id: settle; target: wxIcon; property: "rotation"; to: 0; duration: 400; easing.type: Easing.OutSine } }
         Column { anchors.verticalCenter: parent.verticalCenter
             Text { text: w.ok ? Math.round(w.wx.current.temperature_2m) + "°" : "--"
                 color: Theme.text; font.family: Theme.font; font.pixelSize: 18; font.weight: Font.Bold }
