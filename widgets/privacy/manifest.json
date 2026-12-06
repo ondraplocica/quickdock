@@ -1,1 +1,11 @@
-{ "id": "privacy", "name": "Privacy indicator", "description": "Orange mic / green camera indicator that appears only while an app records the microphone or uses a camera; click for the app names. widgetConfig.privacy.ignore = app-name substrings to skip", "version": "0.1.0" }
+{
+  "id": "privacy",
+  "name": "Privacy indicator",
+  "description": "Orange mic / green camera indicator that appears only while an app records the microphone or uses a camera; click for the app names. widgetConfig.privacy.ignore = app-name substrings to skip",
+  "version": "0.1.0",
+  "icon": "mic",
+  "options": [
+    {"key": "ignore", "type": "list", "label": "Ignored apps", "default": []},
+    {"key": "alwaysShow", "type": "bool", "label": "Always show", "default": false}
+  ]
+}

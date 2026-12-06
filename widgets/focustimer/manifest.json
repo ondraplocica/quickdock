@@ -1,1 +1,7 @@
-{ "id": "focustimer", "name": "Focus Timer", "description": "Pomodoro ring + presets", "version": "0.1.0" }
+{
+  "id": "focustimer",
+  "name": "Focus Timer",
+  "description": "Pomodoro ring + presets",
+  "version": "0.1.0",
+  "icon": "timer"
+}

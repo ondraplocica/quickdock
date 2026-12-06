@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell.Io
 import "../../core"
 
-// Peripherals settings page, shown by the bar builder when the widget is selected (manifest: "settings": true).
+// Peripherals settings page, shown in Settings -> Extensions (manifest: "settings": true).
 // Everything saves straight to dock.json -> widgetConfig.<instanceId>: { hidden, names, showWired, max }.
 Item {
     id: s
@@ -68,10 +68,11 @@ Item {
 
     // ---------- device list ----------
     Text { x: 4; y: 0; text: "DEVICES · eye = show on the bar, click a name to rename"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
-    Text { visible: s.all.length === 0; x: 4; y: 30; width: 640; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12
+    readonly property real listW: Math.min(700, Math.max(320, s.width * 0.6))
+    Text { visible: s.all.length === 0; x: 4; y: 30; width: s.listW - 8; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12
         text: (s.sysDone && s.solDone) ? "No devices detected" : "Detecting devices…" }
     Flickable {
-        x: 0; y: 22; width: 700; height: s.height - 22
+        x: 0; y: 22; width: s.listW; height: s.height - 22
         contentHeight: col.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds
         Column { id: col; width: parent.width; spacing: 4
             Repeater { model: s.all
@@ -82,10 +83,10 @@ Item {
                     IconButton { x: 6; anchors.verticalCenter: parent.verticalCenter; width: 32; height: 32; radius: 16
                         icon: modelData.hiddenNow ? "visibility_off" : "visibility"; onClicked: s.setHidden(modelData.key, !modelData.hiddenNow) }
                     Icon { x: 46; anchors.verticalCenter: parent.verticalCenter; name: s.iconFor(modelData.kind); size: 18; color: Theme.textDim }
-                    TextInput { x: 76; width: 300; anchors.verticalCenter: parent.verticalCenter; clip: true; selectByMouse: true
+                    TextInput { x: 76; width: Math.min(300, row.width - 76 - stateT.implicitWidth - 24); anchors.verticalCenter: parent.verticalCenter; clip: true; selectByMouse: true
                         color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.Medium
                         text: modelData.shownName; onEditingFinished: s.setName(modelData.key, text) }
-                    Text { anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText
+                    Text { id: stateT; anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText
                         text: s.stateText(modelData); color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 }
                 }
             }
@@ -93,14 +94,14 @@ Item {
     }
 
     // ---------- options ----------
-    Column { x: 730; y: 22; width: s.width - 730; spacing: 8
+    Column { x: s.listW + 24; y: 22; width: s.width - x; spacing: 8
         Rectangle { width: parent.width; height: 48; radius: 12; color: Qt.rgba(1, 1, 1, 0.05); border.width: 1; border.color: Theme.hairline
             Text { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "Show wired devices (no battery)"; color: Theme.text; font.family: Theme.font; font.pixelSize: 12 }
             Rectangle { anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; width: 40; height: 22; radius: 11
                 color: s.showWired ? Theme.accent : Qt.rgba(1, 1, 1, 0.14)
                 Rectangle { y: 3; x: s.showWired ? 21 : 3; width: 16; height: 16; radius: 8; color: "#fff"; Behavior on x { NumberAnimation { duration: 130 } } }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: s.save({ showWired: !s.showWired }) } } }
-        Stepper { label: "Rings on the bar"; valueText: String(s.maxRings)
+        Stepper { label: "Rings on the bar"; labelWidth: Math.max(80, parent.width - 148); valueText: String(s.maxRings)
             onMinus: s.save({ max: Math.max(1, s.maxRings - 1) })
             onPlus: s.save({ max: Math.min(8, s.maxRings + 1) }) }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11
