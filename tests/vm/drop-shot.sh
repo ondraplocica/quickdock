@@ -8,9 +8,9 @@
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
 #   EXTRA='<json>'  merged into dock.json last, e.g. '{"glass": false, "dropdownScale": 0.8}'
-#   DOCK_ENV='K=V'  environment for the dock, e.g. GLASS_NEUTRAL=1
-#   SNAP_WAIT=3000  ms the dock waits for a dropdown's snapshot before the plain fill (GLASS_SNAPSHOT_WAIT; the dock's
-#                   own 150 ms is too short for the VM's software rendering)
+#   DOCK_ENV='K=V'  environment for the dock, e.g. QUICKDOCK_GLASS_NEUTRAL=1
+#   SNAP_WAIT=3000  ms the dock waits for a dropdown's snapshot before the plain fill (QUICKDOCK_GLASS_SNAPSHOT_WAIT;
+#                   the dock's own 150 ms is too short for the VM's software rendering)
 #   WALL=<path>     an image (path on the VM) on the wallpaper layer, also used as the dock's wallpaper
 #   WAIT=6          seconds between start and the first toggle
 #   GAP=0.3         seconds between toggles
@@ -56,7 +56,8 @@ json.dump(c, open(\"dock.json.tmp\", \"w\"), indent=2)" && mv dock.json.tmp dock
     if [ -n "${WALL:-}" ]; then
         "$VM" run "cd ~; WALL='$WALL' setsid quickshell -p \$HOME/qdtests/wall2 > ~/wall.log 2>&1 < /dev/null &"
     fi
-    "$VM" run "cd ~; GLASS_SNAPSHOT_WAIT=${SNAP_WAIT:-3000} ${DOCK_ENV:-} setsid quickshell -p \$HOME/quickdock > ~/dock.log 2>&1 < /dev/null &"
+    "$VM" run "cd ~; QUICKDOCK_GLASS_SNAPSHOT_WAIT=${SNAP_WAIT:-3000} ${DOCK_ENV:-} \
+        setsid quickshell -p \$HOME/quickdock > ~/dock.log 2>&1 < /dev/null &"
     sleep "${WAIT:-6}"
 fi
 
