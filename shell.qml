@@ -163,8 +163,8 @@ ShellRoot {
             anchors.top: Dock.atTop
             anchors.left: root.sections          // sections layout stretches across the screen
             anchors.right: root.sections
-            margins.left: root.sections && !Dock.fullWidth ? Dock.edgeMargin : 0
-            margins.right: root.sections && !Dock.fullWidth ? Dock.edgeMargin : 0
+            margins.left: root.sections && !Dock.fullWidth ? Dock.sideMargin : 0
+            margins.right: root.sections && !Dock.fullWidth ? Dock.sideMargin : 0
             margins.bottom: Dock.atTop ? 0 : Dock.edgeMargin
             margins.top: Dock.atTop ? Dock.edgeMargin : 0
             // reserveSpace: true keeps windows from sitting under the dock (like a bar).

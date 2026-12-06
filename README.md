@@ -94,7 +94,7 @@ live. The most useful keys:
 | `accent` | colour or `""` | overrides the theme's primary colour (`""` follows the theme) |
 | `style` | `"bar"` / `"segments"` / `"pills"` | one shared background / one per segment / one per widget |
 | `layout` | `"compact"` / `"sections"` | one centred dock, or a full-width bar with left / centre / right zones |
-| `fullWidth`, `margin`, `spacing`, `squareCorners`, `reserveSpace` | | geometry; `reserveSpace` makes windows stop at the dock |
+| `fullWidth`, `margin`, `sideMargin`, `spacing`, `squareCorners`, `reserveSpace` | | geometry; `margin` is the gap to the top or bottom edge, `sideMargin` the gap to the sides (left / centre / right layout, not full width); `reserveSpace` makes windows stop at the dock |
 | `widgets` | list of ids | order of widgets; `"|"` starts a new segment, `"@left"` / `"@center"` / `"@right"` start a zone |
 | `widgetConfig` | object | per-widget settings, keyed by widget id (`"folder:work"` for a second copy) |
 
