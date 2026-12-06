@@ -18,18 +18,24 @@ Item {
     property rect region: Qt.rect(0, 0, 0, 0)
     property real blur: 22
 
-    readonly property bool ready: mode === "snapshot" ? snapLoader.ready : wall.status === Image.Ready
+    // While a new wallpaper loads, the old picture stays (retainWhileLoading), so the glass stays ready.
+    readonly property bool ready: mode === "snapshot" ? snapLoader.ready
+        : wall.status === Image.Ready || (wall.status === Image.Loading && wall.hadPicture)
     readonly property Item texture: blur > 0 ? blurred : sharp
     readonly property point origin: Qt.point(pic.x, pic.y)
-    readonly property real pxScale: screen ? screen.devicePixelRatio : 1
+    readonly property real pxScale: QsWindow.window && QsWindow.window.devicePixelRatio > 0
+        ? QsWindow.window.devicePixelRatio : (screen ? screen.devicePixelRatio : 1)
 
     signal captured()
 
     // Takes a new snapshot (snapshot mode only). `ready` goes false now and true once the new frame is in; then
     // captured() fires. A fresh ScreencopyView per call, because a reused one gives no sign that a new frame arrived.
+    // A view is never destroyed while its frame is pending: a call during that wait is served by the frame on its way
+    // (it was asked for while nothing was shown).
     function capture() {
-        if (mode !== "snapshot") return;
+        if (mode !== "snapshot" || !screen || snapLoader.pending) return;
         snapLoader.ready = false;
+        snapLoader.pending = true;
         snapLoader.active = false;
         snapLoader.active = true;
     }
@@ -39,10 +45,8 @@ Item {
     readonly property real screenH: screen ? screen.height : 0
     readonly property rect area: region.width > 0 && region.height > 0 ? region : Qt.rect(0, 0, screenW, screenH)
 
-    onModeChanged: {
-        snapLoader.ready = false;
-        snapLoader.active = false;
-    }
+    // Leaving snapshot mode drops the view, but only once a pending frame has come or the capture stopped.
+    onModeChanged: if (!snapLoader.pending) snapLoader.drop()
 
     // The picture, cropped to the area plus the margin. Not drawn itself (hideSource below); it only feeds the textures.
     Item {
@@ -70,12 +74,35 @@ Item {
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             smooth: true
+            retainWhileLoading: true
             // A file that fails to load leaves `ready` false. Qt logs it once ("Cannot open ..."), so no log line here.
+            property bool hadPicture: false
+            onStatusChanged: {
+                if (status === Image.Ready) hadPicture = true;
+                else if (status === Image.Error || status === Image.Null) hadPicture = false;
+            }
+            onSourceChanged: if (source.toString() === "") hadPicture = false
         }
 
         Loader {
             id: snapLoader
             property bool ready: false
+            property bool pending: false
+            function drop() {
+                ready = false;
+                active = false;
+            }
+            // A frame came, or the capture stopped without one. Out of snapshot mode by now: drop the view (later,
+            // not from inside its own signal).
+            function settle(gotFrame) {
+                pending = false;
+                if (bd.mode !== "snapshot" || !gotFrame) {
+                    Qt.callLater(drop);
+                    return;
+                }
+                ready = true;
+                bd.captured();
+            }
             active: false
             x: -pic.x
             y: -pic.y
@@ -85,11 +112,8 @@ Item {
                 captureSource: bd.screen
                 live: false
                 paintCursor: false
-                onHasContentChanged: {
-                    if (!hasContent) return;
-                    snapLoader.ready = true;
-                    bd.captured();
-                }
+                onHasContentChanged: if (hasContent) snapLoader.settle(true)
+                onStopped: snapLoader.settle(false)
             }
         }
     }
