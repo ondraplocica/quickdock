@@ -125,7 +125,7 @@ Tile {
         property bool lit: false
         default property alias content: inner.data
         radius: Theme.square ? 10 : QsStyle.cardRadius
-        color: card.lit ? QsStyle.cardOn : QsStyle.card
+        color: card.lit ? QsStyle.cardOn : QsStyle.onGlass(QsWindow.window) ? QsStyle.cardGlass : QsStyle.card
         Behavior on color { ColorAnimation { duration: 140 } }
         Item { id: inner; anchors.fill: parent }
     }
@@ -135,7 +135,7 @@ Tile {
         property bool on: false
         property int size: 32
         width: size; height: size; radius: size / 2
-        color: dot.on ? QsStyle.dotOn : QsStyle.iconBg
+        color: dot.on ? QsStyle.dotOn : QsStyle.onGlass(QsWindow.window) ? QsStyle.iconBgGlass : QsStyle.iconBg
         Behavior on color { ColorAnimation { duration: 140 } }
         Icon { anchors.centerIn: parent; name: dot.icon; size: Math.round(dot.size * 0.54); filled: dot.on
             color: dot.on ? QsStyle.onDot : QsStyle.textDim }
@@ -357,8 +357,10 @@ Tile {
             anchors.fill: parent
 
             // ---- the panel: one tonal Material surface; translucent when Panel opacity < 100% (Hyprland blurs behind it) ----
+            // (while the popover shows glass, the popover draws the glass panel instead)
             Rectangle {
                 anchors.fill: parent
+                visible: !pop.glassShown
                 radius: Theme.square ? 12 : QsStyle.panelRadius
                 color: QsStyle.panel
                 border.width: 1; border.color: QsStyle.panelEdge

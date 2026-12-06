@@ -45,6 +45,9 @@ Singleton {
     readonly property int popGap: Math.round(style === "pills" ? 0 : 8 * uiScale) + 8
 
     signal closeAll()      // popups listen and close themselves
+    // A glass dropdown is about to take its screen snapshot: dropdowns that are still fading out vanish at once, so
+    // they are not in it (Popover.qml).
+    signal glassSnapshot(var from)
     // shell.qml shows the settings window on `page`: general | bar | quick | theme | extensions | accounts
     // ("" keeps the page it was on). `focus` selects something on that page (a widget id on the extensions page).
     signal openSettings(string page, string focus)

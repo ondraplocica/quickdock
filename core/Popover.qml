@@ -17,6 +17,37 @@ PopupWindow {
     property bool bare: false             // no background of its own: the content draws the panel (quick settings styles)
     default property alias content: inner.data
 
+    // Glass (Theme.glassOn): each opening takes a screen snapshot of the place the panel will cover, while the panel is
+    // still hidden, and shows the panel only once the frame is in, as a GlassPanel over that snapshot. No frame within
+    // 150 ms: the panel opens with today's plain fill instead. A `bare` popover gets the glass surface too.
+    readonly property bool glassOn: Theme.glassOn
+    // This opening shows glass. Content inside picks its glass fills by it (QsWindow.window.glassShown, see
+    // QsStyle.onGlass); false while it waits for the snapshot and after the plain fallback.
+    readonly property bool glassShown: glassOn && phase === 2
+    readonly property GlassBackdrop glassBackdrop: backdropLoader.item
+    // 0 plain (closed, glass off, or the fallback), 1 waiting for the snapshot, 2 glass
+    property int phase: 0
+    // the body is hidden at once (no fade): while waiting for the snapshot, or when another glass dropdown takes one
+    property bool cut: false
+    // the panel's screen position and the snapshot area, set on each opening
+    property point place: Qt.point(0, 0)
+    property rect snapRect: Qt.rect(0, 0, 1, 1)
+    // Something that must not be in the snapshot was on screen until now (this panel reopened while fading out, or
+    // another dropdown fading out): wait a moment before asking for the frame.
+    property bool settleNeeded: false
+    // The backdrop's frame on its way may show something that must not be in it (asked for before the fallback
+    // opened the plain panel, or before a fading dropdown vanished): never show it, take a new one once it is in.
+    property bool staleSnap: false
+    property bool retake: false
+    // mirrors glassBackdrop.pending, one event later, so the backdrop is not dropped from inside its own signal
+    property bool snapBusy: false
+    // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible.
+    // GLASS_NO_SNAPSHOT=1 (VM tests only): never take the snapshot, so every opening shows the plain fallback.
+    readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
+    readonly property bool noSnapshot: Quickshell.env("GLASS_NO_SNAPSHOT") === "1"
+    // GLASS_SNAPSHOT_WAIT=<ms> (VM tests only): how long to wait for the frame; software rendering takes about a second
+    readonly property int snapshotWait: parseInt(Quickshell.env("GLASS_SNAPSHOT_WAIT")) || 150
+
     // Anchor to an invisible item that reaches past the dock edge, so the panel starts a clear gap
     // beyond the dock instead of overlapping it (anchor.margins only constrain screen-edge sliding).
     anchor.item: ghost
@@ -29,20 +60,183 @@ PopupWindow {
     implicitHeight: Math.round(panelHeight * Dock.dropScale)
     color: "transparent"
     visible: open || hideTimer.running
-    onOpenChanged: if (!open) hideTimer.restart()
+    onOpenChanged: {
+        if (open) {
+            beginOpen();
+            return;
+        }
+        settleTimer.stop();
+        fallback.stop();
+        hideTimer.restart();
+    }
 
     Item {
         id: ghost
         parent: pop.target
         readonly property real extra: Dock.popGap / Dock.uiScale
+        // the bar window this popover hangs from (shell.qml: scrX, scrY, screen)
+        readonly property var bar: QsWindow.window
         x: 0
         y: Dock.popBelow ? 0 : -extra
         width: pop.target ? pop.target.width : 0
         height: (pop.target ? pop.target.height : 0) + extra
     }
-    Connections { target: Dock; function onCloseAll() { pop.open = false; } }
-    Timer { id: hideTimer; interval: Theme.medium + 40 }
+    Connections {
+        target: Dock
+        function onCloseAll() { pop.open = false; }
+        // Another dropdown opens with glass. One still open would be closed by its focus grab a moment later, after
+        // the snapshot, and leave a ghost in it: close it now. Either way it vanishes at once instead of fading.
+        function onGlassSnapshot(from) {
+            if (from === pop || !pop.visible) return;
+            pop.open = false;
+            pop.cut = true;
+            from.settleNeeded = true;
+        }
+    }
+    Timer {
+        id: hideTimer
+        interval: Theme.medium + 40
+        onTriggered: {
+            if (pop.open) return;
+            pop.phase = 0;
+            pop.cut = false;
+            pop.retake = false;
+            pop.snapRect = Qt.rect(0, 0, 1, 1);
+            if (pop.glassBackdrop) pop.glassBackdrop.release();
+        }
+    }
     HyprlandFocusGrab { windows: [pop]; active: pop.open; onCleared: pop.open = false }
+
+    // The panel moves while open when its size changes (content that loads late, a module that opens) or the bar
+    // moves it. The snapshot already holds the whole screen as it was, so only the place and the crop follow.
+    readonly property string placeKey: open && phase !== 0 ? [width, height, anchorKey()].join() : ""
+    onPlaceKeyChanged: if (placeKey !== "") placePanel()
+    // touches every geometry the anchor's place depends on, so a binding that calls it follows them
+    function anchorKey() {
+        let k = 0;
+        for (let p = ghost; p; p = p.parent) k += p.x + p.y + p.width + p.height + p.scale;
+        const bar = ghost.bar;
+        return bar && bar.scrX !== undefined ? k + bar.scrX + bar.scrY : k;
+    }
+
+    function beginOpen() {
+        hideTimer.stop();
+        settleTimer.stop();
+        fallback.stop();
+        retake = false;
+        if (!glassOn || !placePanel()) {
+            cut = false;
+            phase = 0;
+            return;
+        }
+        settleNeeded = body.visible && body.opacity > 0.01;
+        cut = true;
+        phase = 1;
+        Dock.glassSnapshot(pop);
+        if (!settleNeeded) {
+            takeSnapshot();
+            return;
+        }
+        if (glassBackdrop && glassBackdrop.pending) staleSnap = true;
+        settleTimer.restart();
+    }
+    function takeSnapshot() {
+        if (phase !== 1 || !open) return;
+        fallback.restart();
+        const bd = glassBackdrop;
+        if (!bd || noSnapshot) return;
+        if (bd.pending) {
+            // A frame is on its way. Asked for while nothing was shown, it serves this opening (capture() keeps it,
+            // even if the last closing released it); otherwise wait for it and take a new one.
+            retake = staleSnap;
+            if (!retake) bd.capture();
+            return;
+        }
+        bd.capture();
+        snapBusy = bd.pending;
+    }
+    function snapshotIn() {
+        if (phase !== 1 || !open || retake) return;
+        fallback.stop();
+        cut = false;
+        phase = 2;
+    }
+    function snapshotPendingChanged() {
+        const bd = glassBackdrop;
+        snapBusy = !!bd && bd.pending;
+        if (snapBusy) return;
+        staleSnap = false;
+        if (!retake) return;
+        retake = false;
+        if (phase === 1 && open && bd) {
+            bd.capture();
+            snapBusy = bd.pending;
+        }
+    }
+    // Where the panel opens on the screen, in screen pixels: the popup positioner's result (anchor edge and gravity,
+    // flipped if it does not fit, slid inside the screen), from the bar window's screen position. False if this
+    // popover does not hang from a bar window.
+    function placePanel() {
+        const bar = ghost.bar;
+        if (!bar || bar.scrX === undefined || !bar.screen) return false;
+        // the anchor rect goes out with its edges rounded to whole pixels; Hyprland centres on it and rounds
+        const r = ghost.mapToItem(null, 0, 0, ghost.width, ghost.height);
+        const ax = Math.round(r.x), ay = Math.round(r.y);
+        const aw = Math.round(r.x + r.width) - ax, ah = Math.round(r.y + r.height) - ay;
+        const sw = bar.screen.width, sh = bar.screen.height;
+        const w = pop.width, h = pop.height;
+        let x = Math.round(ax + aw / 2 - w / 2);
+        const above = ay - h, below = ay + ah;
+        let y = Dock.popBelow ? below : above;
+        if (Dock.popBelow && bar.scrY + y + h > sh) y = above;
+        else if (!Dock.popBelow && bar.scrY + y < 0) y = below;
+        x = Math.max(-bar.scrX, Math.min(sw - bar.scrX - w, x));
+        place = Qt.point(bar.scrX + x, bar.scrY + y);
+        snapRect = Qt.rect(place.x, place.y, w, h);
+        return true;
+    }
+    // Screen position and scale of `item`'s top-left corner, for a GlassPanel in this popover (the open animation
+    // scales the body, the content is scaled by Dock.dropScale).
+    function glassAt(item) {
+        let s = 1;
+        for (let p = item; p; p = p.parent) {
+            s *= p.scale;
+            void (p.x + p.y + p.width + p.height);
+        }
+        const m = item.mapToItem(null, 0, 0);
+        return { x: place.x + m.x, y: place.y + m.y, s: s };
+    }
+
+    // a closing dropdown that vanished at once (or this one, reopened) needs a frame on screen before the snapshot
+    Timer { id: settleTimer; interval: 50; onTriggered: pop.takeSnapshot() }
+    Timer {
+        id: fallback
+        interval: pop.snapshotWait
+        onTriggered: {
+            if (pop.phase !== 1 || !pop.open) return;
+            if (pop.glassBackdrop && pop.glassBackdrop.pending) pop.staleSnap = true;
+            pop.retake = false;
+            pop.cut = false;
+            pop.phase = 0;
+        }
+    }
+
+    // The snapshot (nothing is created while glass is off). Kept while a frame is on its way, even if glass goes off.
+    Loader {
+        id: backdropLoader
+        active: pop.glassOn || pop.snapBusy
+        sourceComponent: GlassBackdrop {
+            screen: ghost.bar ? ghost.bar.screen : null
+            mode: "snapshot"
+            region: pop.snapRect
+            blur: pop.glassNeutral ? 0 : 22
+        }
+    }
+    Connections {
+        target: pop.glassBackdrop
+        function onCaptured() { pop.snapshotIn(); }
+        function onPendingChanged() { Qt.callLater(pop.snapshotPendingChanged); }
+    }
 
     Rectangle {
         id: body
@@ -50,15 +244,40 @@ PopupWindow {
         radius: Theme.dockRadius * Dock.dropScale
         // every dropdown shares the quick-settings surface: tinted Material panel, opacity = Dock "Panel opacity"
         // (the compositor blurs what shows through). `fancy`/`glassAlpha` are kept only so old callers still load.
-        color: pop.bare ? "transparent" : QsStyle.panel
-        border.width: pop.bare ? 0 : 1
+        color: pop.bare || pop.glassShown ? "transparent" : QsStyle.panel
+        border.width: pop.bare || pop.glassShown ? 0 : 1
         border.color: QsStyle.panelEdge
         clip: true
-        opacity: pop.open ? 1 : 0
-        scale: pop.open ? 1 : 0.94
+        visible: !pop.cut
+        opacity: pop.open && pop.phase !== 1 ? 1 : 0
+        scale: pop.open && pop.phase !== 1 ? 1 : 0.94
         transformOrigin: Dock.popBelow ? Item.Top : Item.Bottom
         Behavior on opacity { NumberAnimation { duration: Theme.fast } }
         Behavior on scale { NumberAnimation { duration: Theme.medium; easing.type: Easing.OutBack } }
+
+        // the glass surface, below the content
+        Loader {
+            anchors.fill: parent
+            active: !!pop.glassBackdrop
+            sourceComponent: GlassPanel {
+                id: glass
+                readonly property var at: visible ? pop.glassAt(glass) : null
+                visible: pop.glassShown
+                backdrop: pop.glassBackdrop
+                screenX: at ? at.x : 0
+                screenY: at ? at.y : 0
+                screenScale: at ? at.s : 1
+                radius: pop.bare ? (Theme.square ? 12 : QsStyle.panelRadius) * Dock.dropScale : body.radius
+                tintColor: Theme.glassTintColor
+                dark: Theme.glassDark
+                tint: pop.glassNeutral ? 0 : Dock.glassPopTint
+                adaptive: pop.glassNeutral ? 0 : 0.6
+                liquid: pop.glassNeutral ? 0 : 1
+                rim: pop.glassNeutral ? 0 : 0.45
+                grain: pop.glassNeutral ? 0 : 0.0045
+                saturation: pop.glassNeutral ? 1 : 1.25
+            }
+        }
 
         // Content is laid out at 1x and scaled as a whole, so every widget gets sizing for free.
         Item {
