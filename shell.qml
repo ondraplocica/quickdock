@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Hyprland
 import Quickshell.Services.SystemTray
 import "core"
 
@@ -66,10 +67,10 @@ ShellRoot {
             width: segRow.implicitWidth + (Dock.style === "segments" ? 2 * Theme.gap : 0)
             height: Theme.tileHeight + 2 * Theme.gap
 
-            BarGlass {    // segment background on a glass bar ("segments" style only)
+            Loader {      // segment background on a glass bar ("segments" style only; shows once the glass is ready)
                 anchors.fill: parent
-                visible: Dock.style === "segments" && barReady
-                radius: Theme.dockRadius
+                active: Dock.glass && Dock.style === "segments"
+                sourceComponent: BarGlass { radius: Theme.dockRadius }
             }
             Rectangle {   // segment background ("segments" style only)
                 anchors.fill: parent
@@ -187,15 +188,21 @@ ShellRoot {
             WlrLayershell.layer: WlrLayer.Top
 
             // Glass: the bar's shapes (BarGlass) bend a blurred crop of the wallpaper behind the bar. Turning it on or
-            // off only switches what is drawn; the bar is not rebuilt.
-            // Where Hyprland puts this bar, in screen pixels, from the layer anchors and margins (a Wayland client is
-            // not told its position; Hyprland rounds a centred half pixel up). Assumes no other layer's exclusive zone
-            // on this edge moves the bar.
-            readonly property real scrX: root.sections ? (Dock.fullWidth ? 0 : Dock.sideMargin)
-                : Math.round((modelData.width - width) / 2)
-            readonly property real scrY: Dock.atTop ? Dock.edgeMargin : modelData.height - height - Dock.edgeMargin
-            readonly property alias barBackdrop: backdrop
-            readonly property bool glassReady: Dock.glass && backdrop.ready
+            // off only creates or drops the glass objects (Loaders); the bar is not rebuilt.
+            // Where this bar sits on its screen, in screen pixels (a Wayland client is not told its position): worked
+            // out from the layer anchors and margins (Hyprland rounds a centred half pixel up), plus `placeFix`, what
+            // `hyprctl layers` says on top of that, since another bar's exclusive zone or `addreserved` moves the dock.
+            // An offset rather than a position, so it stays right while a compact bar's width animates.
+            function placeAt(w, h) {
+                const x = root.sections ? (Dock.fullWidth ? 0 : Dock.sideMargin)
+                    : Math.round((modelData.width - w) / 2);
+                return Qt.point(x, Dock.atTop ? Dock.edgeMargin : modelData.height - h - Dock.edgeMargin);
+            }
+            property point placeFix: Qt.point(0, 0)
+            readonly property real scrX: placeAt(width, height).x + placeFix.x
+            readonly property real scrY: placeAt(width, height).y + placeFix.y
+            readonly property GlassBackdrop barBackdrop: backdropLoader.item
+            readonly property bool glassReady: Dock.glass && !!barBackdrop && barBackdrop.ready
             // GLASS_NEUTRAL=1 (VM tests only): glass without tint, blur, refraction or rim, which must be invisible
             readonly property bool glassNeutral: Quickshell.env("GLASS_NEUTRAL") === "1"
             // Screen position and scale of `item`'s top-left corner, for a BarGlass in this window. It reads every
@@ -209,15 +216,64 @@ ShellRoot {
                 const m = item.mapToItem(null, 0, 0);
                 return { x: scrX + m.x, y: scrY + m.y, s: s };
             }
-            GlassBackdrop {
-                id: backdrop
-                screen: win.modelData
-                mode: Dock.glassLive ? "live" : "wallpaper"
-                // nothing is loaded while glass is off or this screen shows no bar
-                wallpaper: Dock.glass && win.visible ? Dock.wallpaperFor(win.modelData.name) : ""
-                // the whole strip along the bar, so a compact bar that grows or shrinks keeps the same texture
-                region: Qt.rect(0, win.scrY, win.modelData.width, win.height)
-                blur: win.glassNeutral ? 0 : 22
+            // nothing is created or loaded while glass is off or this screen shows no bar
+            Loader {
+                id: backdropLoader
+                active: Dock.glass && win.visible
+                sourceComponent: GlassBackdrop {
+                    screen: win.modelData
+                    mode: Dock.glassLive ? "live" : "wallpaper"
+                    wallpaper: Dock.wallpaperFor(win.modelData.name)
+                    // the whole strip along the bar, so a compact bar that grows or shrinks keeps the same texture
+                    region: Qt.rect(0, win.scrY, win.modelData.width, win.height)
+                    blur: win.glassNeutral ? 0 : 22
+                }
+            }
+
+            // Ask Hyprland where the bar really is (while glass is on): on start, when anything that places the bar
+            // changes, and when a layer opens or closes or the monitors change. Debounced, as a compact bar's width
+            // animates.
+            readonly property string placeKey: [Dock.glass, visible, width, height, Dock.position, Dock.edgeMargin,
+                Dock.sideMargin, Dock.fullWidth, root.sections].join()
+            onPlaceKeyChanged: placeTimer.restart()
+            Connections {
+                target: Hyprland
+                enabled: Dock.glass && win.visible
+                function onRawEvent(event) {
+                    if (["openlayer", "closelayer", "monitoradded", "monitorremoved", "configreloaded"]
+                            .indexOf(event.name) >= 0) placeTimer.restart();
+                }
+            }
+            Timer {
+                id: placeTimer
+                interval: 200
+                onTriggered: {
+                    if (!Dock.glass || !win.visible) return;
+                    if (placeProc.running) restart();
+                    else placeProc.running = true;
+                }
+            }
+            Process {
+                id: placeProc
+                command: ["hyprctl", "layers", "-j"]
+                stdout: StdioCollector { onStreamFinished: win.readPlace(text) }
+            }
+            // `hyprctl layers -j`: { <monitor>: { levels: { <n>: [ { namespace, x, y, w, h }, ... ] } } }, positions in
+            // global layout pixels. Picks this bar by namespace on its monitor, preferring the one of its own size.
+            function readPlace(text) {
+                let mon = null;
+                try { mon = JSON.parse(text)[modelData.name]; } catch (e) { return; }
+                if (!mon || !mon.levels) return;
+                let best = null;
+                for (const k in mon.levels) {
+                    for (const l of mon.levels[k]) {
+                        if (l.namespace !== "quickdock") continue;
+                        if (!best || (l.w === Math.round(width) && l.h === Math.round(height))) best = l;
+                    }
+                }
+                if (!best) return;
+                const c = placeAt(best.w, best.h);
+                placeFix = Qt.point(best.x - modelData.x - c.x, best.y - modelData.y - c.y);
             }
 
             // Everything is laid out at 1x inside `holder`, then scaled as one piece.
@@ -228,10 +284,10 @@ ShellRoot {
                 height: Theme.tileHeight + 2 * Theme.gap
                 scale: Dock.uiScale
 
-                BarGlass {
+                Loader {      // the "bar" style background on a glass bar (shows once the glass is ready)
                     anchors.fill: parent
-                    visible: Dock.style === "bar" && barReady
-                    radius: dock.radius
+                    active: Dock.glass && Dock.style === "bar"
+                    sourceComponent: BarGlass { radius: dock.radius }
                 }
                 Rectangle {
                     id: dock
