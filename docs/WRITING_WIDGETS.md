@@ -143,11 +143,17 @@ Tile {
 |---|---|
 | `Theme.*` | colours (`text`, `textDim`, `accent`, `good`, `warn`, `bad`, `tileFill`, `hairline`), sizes, the font. Never hard-code them: the dock re-themes from these. |
 | `Tile` | `config` (your widget's block), `instanceId`, `active` (accent tint), `interactive`, `clicked()`. |
-| `Popover` | dropdown with the shared Material surface. It follows the user's *Dropdown opacity*, *Dropdown scale* and the blur-behind rule automatically. |
+| `Popover` | dropdown with the shared Material surface. It follows the user's *Dropdown opacity*, *Dropdown scale*, the blur-behind rule and the *Glass* look automatically. |
 | `Icon` | Material Symbols by name: `Icon { name: "schedule"; size: 20 }`. Add `filled: true` for the solid glyph. |
 | `Ring` | circular progress: `Ring { size: 28; value: 0.4 }`. |
 | `Stepper`, `Segmented`, `Slider`, `MacSlider`, `IconButton` | the controls the settings page uses. |
 | `QsStyle.*` | the quick-settings palette (`panel`, `card`, `accent`, `text`) if you draw your own panel-like surface. |
+
+With **Glass** on, dark fills look heavy on the glass. Inside a `Popover`, `QsWindow.window.glassShown` is true while
+that dropdown shows glass; pick lighter fills then (`QsStyle.cardGlass`, `QsStyle.iconBgGlass`, `Theme.glassFill`), as
+`widgets/quicksettings` does. On the bar, a tile's `onGlass` is true while the bar shows glass, and `glassPill` while
+it is the tile's own glass pill (Pills style): don't paint your own `color` or `border` over it then (see
+`widgets/apps`). Nothing breaks if you ignore this; your fills just stay as they are.
 
 ### Running commands and reading data
 
