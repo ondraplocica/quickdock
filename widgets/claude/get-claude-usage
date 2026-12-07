@@ -164,7 +164,6 @@ if [ -d "$PROJECTS_DIR" ]; then
         DAY_DATES="${DAY_DATES:+${DAY_DATES},}${d}"
     done
 
-    # Single pass: extract granular tokens per message, aggregate with awk
     while IFS='=' read -r key value; do
         case "$key" in
             WEEK_TOKENS) WEEK_TOKENS="$value" ;;
@@ -178,88 +177,9 @@ if [ -d "$PROJECTS_DIR" ]; then
             MONTH_COST) MONTH_COST="$value" ;;
             DAILY_COSTS) DAILY_COSTS="$value" ;;
         esac
-    done < <(find "$PROJECTS_DIR" -name "*.jsonl" -mtime -31 -exec cat {} + 2>/dev/null \
-        | jq -r -R 'fromjson? | select(.type == "assistant") | "\(.timestamp[:10]) \(.message.model // "unknown") \(.message.usage.input_tokens // 0) \(.message.usage.output_tokens // 0) \(.message.usage.cache_read_input_tokens // 0) \(.message.usage.cache_creation_input_tokens // 0) \(.sessionId // "unknown")"' \
-        | awk -v week_start="$WEEK_START" -v month_start="$MONTH_START" -v today="$TODAY" -v day_dates="$DAY_DATES" -v pricing="$PRICING_AWK" '
-        BEGIN {
-            split(day_dates, dates, ",")
-            # Parse pricing: "opus:in:out:cr:cw,sonnet:in:out:cr:cw,haiku:in:out:cr:cw"
-            has_pricing = 0
-            if (pricing != "") {
-                n = split(pricing, pmodels, ",")
-                for (i = 1; i <= n; i++) {
-                    split(pmodels[i], pp, ":")
-                    price_in[pp[1]] = pp[2] + 0
-                    price_out[pp[1]] = pp[3] + 0
-                    price_cr[pp[1]] = pp[4] + 0
-                    price_cw[pp[1]] = pp[5] + 0
-                }
-                has_pricing = 1
-            }
-        }
-        {
-            date = $1; model = $2
-            inp = $3 + 0; out = $4 + 0; cr = $5 + 0; cw = $6 + 0
-            sess = $7
-            total = inp + out + cr + cw
-
-            # Extract family from model name (claude-{family}-{version...})
-            n_parts = split(model, mparts, "-")
-            family = (n_parts >= 3 && mparts[1] == "claude") ? mparts[2] : model
-
-            # Token aggregation (same as before)
-            day[date] += total
-            if (date >= week_start) {
-                week_model[family] += total
-                week_tokens += total
-                week_msgs++
-                week_sess[sess] = 1
-            }
-            if (date >= month_start) month_tokens += total
-
-            # Cost calculation
-            if (has_pricing && (family in price_in)) {
-                cost = inp * price_in[family] + out * price_out[family] + cr * price_cr[family] + cw * price_cw[family]
-                day_cost[date] += cost
-                if (date >= week_start) week_cost += cost
-                if (date >= month_start) month_cost += cost
-            }
-        }
-        END {
-            printf "WEEK_TOKENS=%d\n", week_tokens + 0
-            printf "WEEK_MESSAGES=%d\n", week_msgs + 0
-            n = 0; for (s in week_sess) n++
-            printf "WEEK_SESSIONS=%d\n", n
-            printf "MONTH_TOKENS=%d\n", month_tokens + 0
-
-            daily = ""
-            for (i = 1; i <= 7; i++) {
-                val = (dates[i] in day) ? day[dates[i]] : 0
-                daily = daily (i > 1 ? "," : "") val + 0
-            }
-            printf "DAILY=%s\n", daily
-
-            models = ""
-            first = 1
-            for (m in week_model) {
-                if (week_model[m] > 0) {
-                    models = models (first ? "" : ",") m ":" week_model[m]
-                    first = 0
-                }
-            }
-            printf "WEEK_MODELS=%s\n", models
-
-            # Cost outputs
-            daily_costs = ""
-            for (i = 1; i <= 7; i++) {
-                val = (dates[i] in day_cost) ? day_cost[dates[i]] : 0
-                daily_costs = daily_costs (i > 1 ? "," : "") sprintf("%.2f", val)
-            }
-            printf "DAILY_COSTS=%s\n", daily_costs
-            printf "TODAY_COST=%.2f\n", (today in day_cost) ? day_cost[today] : 0
-            printf "WEEK_COST=%.2f\n", week_cost + 0
-            printf "MONTH_COST=%.2f\n", month_cost + 0
-        }')
+    # usage-scan.py reads only what was appended to each log since the last run (re-reading a month of logs
+    # every two minutes cost about half a CPU core); same totals as the old find | jq | awk pipeline
+    done < <(python3 -I "${BASH_SOURCE[0]%/*}/usage-scan.py" "$PROJECTS_DIR" "$WEEK_START" "$MONTH_START" "$TODAY" "$DAY_DATES" "$PRICING_AWK")
 fi
 
 # --- All-time from stats cache (supplementary) ---
