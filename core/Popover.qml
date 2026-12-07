@@ -316,7 +316,7 @@ PopupWindow {
                 tint: pop.glassNeutral ? 0 : Dock.glassPopTint
                 adaptive: pop.glassNeutral ? 0 : 0.6
                 liquid: pop.glassNeutral ? 0 : 1
-                rim: pop.glassNeutral ? 0 : 0.45
+                rim: pop.glassNeutral ? 0 : 0.45 * Dock.glassEdge
                 grain: pop.glassNeutral ? 0 : 0.0045
                 saturation: pop.glassNeutral ? 1 : 1.25
             }

@@ -99,6 +99,10 @@ Item {
                     Toggle { checked: Dock.glass; onToggled: v => pg.save({ glass: v }) } }
                 SetRow { label: "Live glass"; visible: Dock.glass && Dock.liveGlassAvailable
                     Toggle { checked: Dock.glassLive; onToggled: v => pg.save({ glassLive: v }) } }
+                SetRow { label: "Glass edges"; visible: Dock.glass
+                    Step { valueText: Math.round(Dock.glassEdge * 100) + "%"
+                        onMinus: pg.save({ glassEdge: Math.max(0, pg.round2(Dock.glassEdge - 0.1)) })
+                        onPlus: pg.save({ glassEdge: Math.min(1, pg.round2(Dock.glassEdge + 0.1)) }) } }
                 SetRow { label: "Corners"
                     Segmented { itemWidth: 110; current: Dock.square ? "square" : "round"
                         options: [ { l: "Rounded", v: "round", i: "rounded_corner" }, { l: "Square", v: "square", i: "crop_square" } ]
