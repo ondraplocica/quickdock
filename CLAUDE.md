@@ -33,7 +33,7 @@ Cut taglines, helper text and secondary labels. If a screen needs them to make s
   credentials), run through `core/Job.qml`.
 - Open apps, files, URLs, user commands and `wl-copy` with `Dock.launch(cmd)` / `Dock.launchEntry(entry)`, never
   `Quickshell.execDetached` or `entry.execute()`. Those stay inside `quickdock.service`, and a dock restart then kills
-  the app.
+  the app. A `Process` the dock tracks (running, output) that may start an app gets `command: Dock.scoped(cmd)`.
 - Secrets go on stdin as one JSON line (`Job`), never in argv. Credential files are
   `~/.config/quickdock/credentials/<name>.json`, mode 0600.
 - Widgets: `widgets/<id>/{manifest.json,Widget.qml}`; see `docs/WRITING_WIDGETS.md`.

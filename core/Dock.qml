@@ -123,9 +123,13 @@ Singleton {
     // The shell decides at launch time, so there is no startup race and systems without systemd still work.
     readonly property string _scoped: 'if command -v systemd-run >/dev/null 2>&1 && [ -n "$XDG_RUNTIME_DIR" ]; then '
         + 'exec systemd-run --user --scope --collect --quiet -- "$@"; else exec "$@"; fi'
+    // `cmd` wrapped to run in its own scope, for a Process the dock tracks (running, stdout) that may start an app
+    // which should outlive a dock restart (a quick tile's toggle starting a VPN client, say). systemd-run --scope
+    // runs the command in the foreground, so the Process still sees it finish and reads its output.
+    function scoped(cmd) { return ["sh", "-c", _scoped, "sh"].concat(Array.prototype.map.call(cmd || [], String)); }
     function launch(cmd, workDir) {
         if (!cmd || !cmd.length) return;
-        const c = ["sh", "-c", _scoped, "sh"].concat(Array.prototype.map.call(cmd, String));   // cmd may be a QStringList
+        const c = scoped(cmd);   // cmd may be a QStringList
         Quickshell.execDetached(workDir ? { command: c, workingDirectory: workDir } : c);
     }
     // a DesktopEntry or DesktopAction (instead of entry.execute(), which starts it inside the service)

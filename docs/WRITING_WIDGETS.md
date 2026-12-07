@@ -180,6 +180,10 @@ every process the dock started, including apps. `Dock.launch` puts each one in i
 Use it for `wl-copy` too, which stays alive to hold the clipboard. Short helper calls (`notify-send`, `hyprctl`) can
 stay on `Quickshell.execDetached`.
 
+A `Process` whose state or output you need, but which may start an app (a toggle script that launches a VPN client,
+say), runs through `Dock.scoped`: `Process { command: Dock.scoped([script, "toggle"]) }`. It runs in the
+foreground, so `running` and the output still work, and whatever it starts gets its own scope.
+
 ## Settings
 
 Each widget owns one block in `config/dock.json`:
