@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Home Assistant helper (stdlib). Reads ~/.config/quickdock/ha.json {"url","token"}; the token never appears in argv.
   ha.py states <entity_id>...        -> {"ok":true,"entities":[{id,name,state,unit,domain,brightness,dimmable,...}]}
-  ha.py search [query] [domain]      -> up to 24 entities matching name/id (controllable domains first), for the "pin more" picker
+  ha.py search [query] [domain]      -> up to 300 entities matching name/id (controllable domains first), for the "pin more" picker
   ha.py call <domain> <service> <entity_id> [json-data]
 """
 import json, os, sys, urllib.request, urllib.error
@@ -41,7 +41,7 @@ elif a[:1] == ["search"]:
     if q: rows = [r for r in rows if q in r["name"].lower() or q in r["id"].lower()]
     rows = [r for r in rows if r["state"] != "unavailable"] + [r for r in rows if r["state"] == "unavailable"]
     rows.sort(key=lambda r: (CONTROL.index(r["domain"]) if r["domain"] in CONTROL else 99, r["state"] == "unavailable", r["name"].lower()))
-    out({"ok": True, "entities": rows[:24], "total": len(rows)})
+    out({"ok": True, "entities": rows[:300], "total": len(rows)})
 elif a[:1] == ["call"] and len(a) >= 4:
     body = {"entity_id": a[3]}
     if len(a) > 4: body.update(json.loads(a[4]))
