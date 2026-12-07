@@ -11,26 +11,27 @@ Tile {
     property var hist: []
     property var last: null
 
-    Timer { interval: 1500; running: true; repeat: true; triggeredOnStart: true; onTriggered: proc.running = true }
-    Process {
-        id: proc
-        command: ["sh", "-c", "head -1 /proc/stat; grep -E '^(MemTotal|MemAvailable)' /proc/meminfo"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                const l = text.trim().split("\n");
-                const c = l[0].trim().split(/\s+/).slice(1).map(Number);
-                const idle = c[3] + c[4], total = c.reduce((a, b) => a + b, 0);
-                if (w.last) {
-                    const dt = total - w.last.total, di = idle - w.last.idle;
-                    w.cpu = dt > 0 ? 100 * (1 - di / dt) : 0;
-                    const h = w.hist.concat([w.cpu]); w.hist = h.slice(-30);
-                    spark.requestPaint();
-                }
-                w.last = { idle: idle, total: total };
-                const mt = parseInt(l[1].split(/\s+/)[1]), ma = parseInt(l[2].split(/\s+/)[1]);
-                w.mem = 100 * (1 - ma / mt);
+    // Read /proc in place: a shell pipeline every 1.5 s costs more than the numbers are worth.
+    FileView { id: stat; path: "/proc/stat"; blockLoading: true }
+    FileView { id: meminfo; path: "/proc/meminfo"; blockLoading: true }
+    Timer { interval: 1500; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.sample() }
+    function sample() {
+        stat.reload();
+        meminfo.reload();
+        const s = stat.text(), m = meminfo.text();
+        const c = s.slice(0, s.indexOf("\n")).trim().split(/\s+/).slice(1).map(Number);
+        if (c.length >= 5) {
+            const idle = c[3] + c[4], total = c.reduce((a, b) => a + b, 0);
+            if (w.last) {
+                const dt = total - w.last.total, di = idle - w.last.idle;
+                w.cpu = dt > 0 ? 100 * (1 - di / dt) : 0;
+                const h = w.hist.concat([w.cpu]); w.hist = h.slice(-30);
+                spark.requestPaint();
             }
+            w.last = { idle: idle, total: total };
         }
+        const mt = /MemTotal:\s+(\d+)/.exec(m), ma = /MemAvailable:\s+(\d+)/.exec(m);
+        if (mt && ma) w.mem = 100 * (1 - parseInt(ma[1]) / parseInt(mt[1]));
     }
     property color tint: Theme.load(cpu)
     Behavior on tint { ColorAnimation { duration: 500 } }
