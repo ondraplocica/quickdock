@@ -15,7 +15,7 @@ spring motion, Material You colours and a translucent "blur behind" look.
   panel with sliders and toggles, and more.
 * One settings window for everything: layout, the bar and quick-settings builders, themes, every widget's settings,
   and accounts / credentials. Or edit one JSON file.
-* An optional Liquid Glass look: the bar and dropdowns bend and blur what is behind them (Settings → General → Glass).
+* An optional Liquid Glass look: the bar and dropdowns bend and blur what is behind them (Settings → Theme → Glass).
 * Writing your own widget is two files: see [docs/WRITING_WIDGETS.md](docs/WRITING_WIDGETS.md).
 
 > **Status:** This is a personal project made public as I had trouble finding what suited me. Bug reports welcome! :)
@@ -185,13 +185,15 @@ Keep private widgets out of the repo with `scripts/new-widget.sh <id>`: they liv
 
 ### Liquid Glass
 
-Turn on **Glass** in Settings → General. The bar bends your wallpaper, which it reads from DankMaterialShell
+Turn on **Glass** in Settings → Theme. The bar bends your wallpaper, which it reads from DankMaterialShell
 (`~/.local/state/DankMaterialShell/session.json`, "Fill" mode only), or from `glassWallpaper` in `dock.json`. With no
 wallpaper it keeps the translucent look above. Each dropdown takes a snapshot of the screen as it opens and bends that.
 If the snapshot takes longer than 150 ms, the dropdown opens with the plain surface.
 
 **Live glass** makes the glass follow the windows behind it. It captures those windows many times a second, so it
 costs more, and it stays off while Hyprland's window close animations are off, because Quickshell can crash then.
+
+The same card sets how bright the glass edges are and how much of the theme's colour the bar and dropdowns carry.
 
 The glass shader and the capture guards come from [MacShell](https://github.com/0-ss/MacShell) (MIT, see NOTICE.md).
 
