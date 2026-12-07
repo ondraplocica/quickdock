@@ -35,7 +35,8 @@ Tile {
             spacing: 3
             readonly property int sec: w.now.getSeconds()
             property real prog: (sec + 1) / 60                   // full bar at the end of each minute
-            Behavior on prog { enabled: tblock.sec !== 0; NumberAnimation { duration: 350; easing.type: Easing.OutCubic } }   // wraps to 0 without sweeping back
+            // No animation: each second moves the bar by less than a pixel, and a 350 ms animation every second
+            // kept the bar redrawing at the monitor's refresh rate all day.
             Item {   // wrapper so the minute "roll" can move the text without fighting the layout
                 width: tm.implicitWidth; height: tm.implicitHeight
                 Text {
