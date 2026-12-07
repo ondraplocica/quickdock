@@ -280,7 +280,7 @@ Tile {
             visible: w.state === "ok" && w.mode === "list"
             x: 14; y: 14; width: parent.width - 28; height: parent.height - 28
             contentHeight: body.implicitHeight; clip: true
-            interactive: !w.editing && contentHeight > height
+            interactive: contentHeight > height
             boundsBehavior: Flickable.StopAtBounds
             readonly property real cell: Math.floor((width - 12) / 3)
 
@@ -476,6 +476,7 @@ Tile {
                 id: dragArea
                 width: body.width; height: body.height; z: 10
                 enabled: w.editing
+                preventStealing: true
                 property point start
                 onPressed: m => {
                     const id = w.itemAt(dragArea, m.x, m.y);
@@ -523,6 +524,7 @@ Tile {
 
         // ================= picker: search all entities, pin with one click =================
         Column {
+            id: pickCol
             visible: w.state === "ok" && w.mode === "pick"
             x: 14; y: 14; width: parent.width - 28; spacing: 8
             Row { spacing: 8; height: 34
@@ -553,13 +555,15 @@ Tile {
             }
             Text { text: w.searching ? "Searching…" : (w.resultTotal + " match" + (w.resultTotal === 1 ? "" : "es") + (w.resultTotal > w.results.length ? " · showing " + w.results.length : ""))
                 color: Theme.textDim; font.family: Theme.font; font.pixelSize: 11 }
-            Repeater {
-                model: w.results.slice(0, 8)
+            ListView {
+                width: parent.width; height: pop.panelHeight - 28 - y
+                clip: true; spacing: 0; boundsBehavior: Flickable.StopAtBounds
+                model: w.results
                 delegate: Rectangle {
                     id: pr
                     required property var modelData
                     readonly property bool isPinned: w.pinned.indexOf(modelData.id) >= 0
-                    width: parent.width; height: 42; radius: 10; color: prm.containsMouse ? Theme.tileFillHover : "transparent"
+                    width: ListView.view.width; height: 42; radius: 10; color: prm.containsMouse ? Theme.tileFillHover : "transparent"
                     Behavior on color { ColorAnimation { duration: 120 } }
                     Icon { x: 8; anchors.verticalCenter: parent.verticalCenter; name: w.iconFor(pr.modelData, pr.modelData.state === "on"); size: 20
                         color: pr.modelData.state === "on" ? Theme.warn : Theme.textDim }
