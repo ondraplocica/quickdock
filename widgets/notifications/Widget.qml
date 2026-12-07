@@ -7,6 +7,7 @@ import "../../core"
 Tile {
     id: w
     implicitWidth: Theme.tileHeight
+    Component.onDestruction: if (pop.open) Quick.watch(false)
     function toggle() { pop.open = !pop.open; }
     onClicked: toggle()
 
@@ -29,7 +30,7 @@ Tile {
         fancy: true
         panelWidth: 390
         panelHeight: 104 + (list.length === 0 ? 96 : shown * 80 + 8) + (list.length > 6 ? 24 : 0)
-        onOpenChanged: if (open) Notifs.markReadSrc(w.tab)
+        onOpenChanged: { Quick.watch(open); if (open) Notifs.markReadSrc(w.tab); }   // shows Do Not Disturb
 
         Item {
             anchors.fill: parent
