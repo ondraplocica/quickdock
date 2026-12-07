@@ -122,7 +122,7 @@ Singleton {
                 stdout: StdioCollector { onStreamFinished: q.userOn = Object.assign({}, q.userOn, { [ut.tid]: text.trim().toLowerCase() === ut.modelData.on }) }
             }
             property Process act: Process {
-                command: ut.modelData.toggle
+                command: Dock.scoped(ut.modelData.toggle)     // a toggle may start an app (a VPN client): not in the dock's group
                 onRunningChanged: q.userBusy = Object.assign({}, q.userBusy, { [ut.tid]: running })
                 stdout: StdioCollector { onStreamFinished: {
                     const t = text.trim().toLowerCase();
