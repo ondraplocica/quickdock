@@ -71,7 +71,7 @@ scripts/open-builder.sh [page]                           # standalone window, wo
 | General | monitor, position, width, layout, style, corners, scales, opacities, margins |
 | Bar | drag widgets between the left / centre / right zones (a draft: Apply updates the bar) |
 | Quick settings | modules and tiles of the quick-settings panel, your own shortcut tiles (draft + Apply) |
-| Theme | Material You (live from DankMaterialShell), presets (Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, Rosé Pine, …), your own themes with a colour editor, import / export as JSON, accent override |
+| Theme | Material You (live from DankMaterialShell), presets (Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Terminal, …), your own themes with a colour editor, import / export as JSON, accent override |
 | Extensions | every widget, built-in or yours: its settings, add / remove from the bar, extra copies (`folder:work`), *Customise* (an editable copy in `~/.config/quickdock/widgets`), *New extension*, open its files |
 | Accounts | Google (OAuth client + sign-in), Home Assistant (URL + token, test), GitHub (`gh` login status), and **your own credentials** for your own widgets |
 
@@ -96,7 +96,7 @@ live. The most useful keys:
 | `glassLive` | `true` / `false` | the glass follows the windows behind it, not just the wallpaper (off by default; needs Hyprland's window close animations) |
 | `glassWallpaper` | path | the picture the bar's glass bends; by default DankMaterialShell's wallpaper |
 | `theme` | `"auto"`, a preset id, `"user:<id>"` | colours; `"auto"` = DankMaterialShell's palette (Lavender without DMS) |
-| `customThemes` | object | your themes: `{ "<id>": { "name", "tint", "colors": { "primary": "#…", … } } }` (made in Settings → Theme) |
+| `customThemes` | object | your themes: `{ "<id>": { "name", "tint", "colors": { "primary": "#…", … }, "font", "square" } }` (made in Settings → Theme); `font` is a family or a list to try in order, `square: true` gives square corners |
 | `accent` | colour or `""` | overrides the theme's primary colour (`""` follows the theme) |
 | `style` | `"bar"` / `"segments"` / `"pills"` | one shared background / one per segment / one per widget |
 | `layout` | `"compact"` / `"sections"` | one centred dock, or a full-width bar with left / centre / right zones |

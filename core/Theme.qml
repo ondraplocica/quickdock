@@ -38,15 +38,15 @@ QtObject {
     readonly property color cardHover: Themes.withAlpha(Themes.c("on_surface"), 0.09)
     readonly property color control: Themes.withAlpha(Themes.c("on_surface"), 0.07)
 
-    readonly property bool square: Dock.square
-    readonly property int dockRadius: Dock.square ? 6 : 22
-    readonly property int tileRadius: Dock.square ? 6 : 16
+    readonly property bool square: Dock.square || Themes.square    // a theme can ask for square corners (Terminal)
+    readonly property int dockRadius: square ? 6 : 22
+    readonly property int tileRadius: square ? 6 : 16
     readonly property int tileHeight: 52
     readonly property int gap: 8
 
     readonly property int fast: 160
     readonly property int medium: 280
-    readonly property string font: "Inter"
+    readonly property string font: Themes.font || "Inter"
 
     function load(v) { return v > 80 ? bad : (v > 55 ? warn : good); }
 }
