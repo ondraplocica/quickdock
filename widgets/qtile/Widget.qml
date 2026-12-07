@@ -11,6 +11,8 @@ Tile {
     readonly property bool on: Quick.isOn(item)
     active: on
     function toggle() { Quick.toggle(item); }
+    Component.onCompleted: Quick.watch(true)        // always on screen: keep its state fresh
+    Component.onDestruction: Quick.watch(false)
     onClicked: toggle()
 
     Icon {
