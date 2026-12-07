@@ -3,7 +3,7 @@ import Quickshell.Io
 import "../../core"
 
 // Peripheral batteries: a row of small rings on the dock, a device list in the dropdown. Not placed on the bar by default.
-// Sources: Solaar (MX Master 4), upower, connected Bluetooth devices, plus a "Wired" row for a USB Keychron without a battery source.
+// Sources: Logitech receivers read over HID++ (periph.py; Solaar's udev rules give access), upower, connected Bluetooth devices, plus a "Wired" row for a USB Keychron without a battery source.
 // Config (dock.json -> widgetConfig.peripherals): { "hidden": ["Device name", ...], "names": { "Device name": "Pretty name" }, "max": 4, "showWired": true }
 // The dropdown's pencil button edits all of this (show/hide each detected device, rename it, toggle wired entries).
 Tile {
