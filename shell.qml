@@ -106,6 +106,7 @@ ShellRoot {
                             item.config = JSON.parse(cfgJson);
                             root.items[modelData] = item;
                         }
+                        Component.onDestruction: if (item && root.items[modelData] === item) delete root.items[modelData]
                         onStatusChanged: if (status === Loader.Error) console.warn("widget failed:", modelData)
                     }
                 }
@@ -312,7 +313,8 @@ ShellRoot {
                         id: row
                         anchors.centerIn: parent
                         spacing: root.segGap
-                        Repeater { model: root.sections ? [] : root.segsAll; delegate: segComp }
+                        // widgets exist only on a shown bar: a hidden one (another monitor) would poll and spend memory for nothing
+                        Repeater { model: root.sections || !win.visible ? [] : root.segsAll; delegate: segComp }
                     }
                     // sections layout: left / centre / right zones
                     Row {
@@ -321,13 +323,13 @@ ShellRoot {
                         anchors.leftMargin: Dock.style === "bar" ? Theme.gap : 0
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: root.segGap
-                        Repeater { model: root.sections ? root.zones.left : []; delegate: segComp }
+                        Repeater { model: root.sections && win.visible ? root.zones.left : []; delegate: segComp }
                     }
                     Row {
                         id: centerRow
                         anchors.centerIn: parent
                         spacing: root.segGap
-                        Repeater { model: root.sections ? root.zones.center : []; delegate: segComp }
+                        Repeater { model: root.sections && win.visible ? root.zones.center : []; delegate: segComp }
                     }
                     Row {
                         id: rightRow
@@ -335,7 +337,7 @@ ShellRoot {
                         anchors.rightMargin: Dock.style === "bar" ? Theme.gap : 0
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: root.segGap
-                        Repeater { model: root.sections ? root.zones.right : []; delegate: segComp }
+                        Repeater { model: root.sections && win.visible ? root.zones.right : []; delegate: segComp }
                     }
                 }
             }
