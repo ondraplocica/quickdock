@@ -43,8 +43,15 @@ Item {
     // copy the active theme into a new theme of yours and switch to it
     function duplicate() {
         const a = Themes.active, name = a.name + " (mine)", id = Themes.newId(name);
-        Dock.save({ customThemes: saveUser(id, { name: name, tint: a.tint, colors: Object.assign({}, a.colors) }), theme: "user:" + id, accent: "" });
+        Dock.save({ customThemes: saveUser(id, Object.assign({ name: name, tint: a.tint, colors: Object.assign({}, a.colors) }, looks(a))), theme: "user:" + id, accent: "" });
         msg = "";
+    }
+    // the font and corners a theme sets, if any (kept when copying, exporting and importing)
+    function looks(a) {
+        const o = {};
+        if (a.font && a.font.length) o.font = a.font.slice();
+        if (a.square) o.square = true;
+        return o;
     }
     function setColor(key, value) {
         if (!editingUser) return;
@@ -65,7 +72,7 @@ Item {
     }
     function exportJson() {
         const a = Themes.active;
-        Dock.launch(["wl-copy", JSON.stringify({ name: a.name, tint: a.tint, colors: a.colors }, null, 2)]);
+        Dock.launch(["wl-copy", JSON.stringify(Object.assign({ name: a.name, tint: a.tint, colors: a.colors }, looks(a)), null, 2)]);
         copied.restart();
     }
     function importJson(text) {
@@ -76,7 +83,8 @@ Item {
         Themes.keys.forEach(x => { if (Themes.isHex(j.colors[x.k])) colors[x.k] = j.colors[x.k]; });
         if (!Object.keys(colors).length) { msg = "No usable colours"; return; }
         const name = String(j.name || "Imported").slice(0, 40), id = Themes.newId(name);
-        Dock.save({ customThemes: saveUser(id, { name: name, tint: typeof j.tint === "number" ? j.tint : 0.5, colors: colors }), theme: "user:" + id, accent: "" });
+        const look = looks({ font: Themes.fontList(j.font).map(f => f.slice(0, 64)), square: j.square === true });
+        Dock.save({ customThemes: saveUser(id, Object.assign({ name: name, tint: typeof j.tint === "number" ? j.tint : 0.5, colors: colors }, look)), theme: "user:" + id, accent: "" });
         showImport = false; msg = "";
     }
 
@@ -85,9 +93,9 @@ Item {
         id: pv
         property var th: ({ colors: {} })
         readonly property var c: th.colors || ({})
-        Rectangle { anchors.fill: parent; radius: 12; color: Themes.mix(pv.c.bar || "#000", pv.c.surface_container || "#000", 0.35) }
+        Rectangle { anchors.fill: parent; radius: pv.th.square ? 4 : 12; color: Themes.mix(pv.c.bar || "#000", pv.c.surface_container || "#000", 0.35) }
         Rectangle {   // panel
-            x: parent.width * 0.52; y: 8; width: parent.width * 0.48 - 8; height: parent.height - 16; radius: 9
+            x: parent.width * 0.52; y: 8; width: parent.width * 0.48 - 8; height: parent.height - 16; radius: pv.th.square ? 2 : 9
             color: Themes.mix(pv.c.surface_container || "#000", pv.c.primary || "#fff", 0.10 * (pv.th.tint || 0)); border.width: 1; border.color: Themes.withAlpha(pv.c.outline_variant || "#444", 0.6)
             Rectangle { x: 6; y: 6; width: parent.width - 12; height: 14; radius: 7; color: Themes.mix(pv.c.primary || "#fff", "#ffffff", 0.06) }
             Rectangle { x: 6; y: 25; width: (parent.width - 16) / 2; height: 14; radius: 7; color: Themes.mix(pv.c.surface_container_high || "#222", pv.c.primary || "#fff", 0.17 * (pv.th.tint || 0)) }
@@ -96,7 +104,7 @@ Item {
                 Rectangle { width: parent.width * 0.6; height: parent.height; radius: 3; color: pv.c.secondary || "#888" } }
         }
         Rectangle {   // bar
-            x: 8; y: parent.height - 30; width: parent.width * 0.52 - 12; height: 22; radius: 11
+            x: 8; y: parent.height - 30; width: parent.width * 0.52 - 12; height: 22; radius: pv.th.square ? 2 : 11
             color: Themes.withAlpha(pv.c.bar || "#000", 0.9); border.width: 1; border.color: Themes.withAlpha(pv.c.on_surface || "#fff", 0.1)
             Row { anchors.centerIn: parent; spacing: 4
                 Rectangle { width: 12; height: 12; radius: 4; color: Themes.withAlpha(pv.c.on_surface || "#fff", 0.16) }
@@ -104,8 +112,9 @@ Item {
                 Rectangle { width: 12; height: 12; radius: 4; color: Themes.withAlpha(pv.c.on_surface || "#fff", 0.16) }
                 Rectangle { width: 12; height: 12; radius: 4; color: Themes.withAlpha(pv.c.on_surface || "#fff", 0.16) } }
         }
-        Text { x: 10; y: 8; text: "Aa"; color: pv.c.on_surface || "#fff"; font.family: Theme.font; font.pixelSize: 16; font.weight: Font.DemiBold }
-        Text { x: 34; y: 12; text: "dim"; color: pv.c.on_surface_variant || "#aaa"; font.family: Theme.font; font.pixelSize: 11 }
+        readonly property string fam: Themes.pickFont(th.font) || "Inter"       // each card in its own theme's font
+        Text { x: 10; y: 8; text: "Aa"; color: pv.c.on_surface || "#fff"; font.family: pv.fam; font.pixelSize: 16; font.weight: Font.DemiBold }
+        Text { x: 34; y: 12; text: "dim"; color: pv.c.on_surface_variant || "#aaa"; font.family: pv.fam; font.pixelSize: 11 }
     }
 
     Flickable {

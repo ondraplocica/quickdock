@@ -3,12 +3,13 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Colour themes. Every colour in the dock (core/Theme.qml for the bar, core/QsStyle.qml for dropdowns and the quick
+// Themes: colours, and optionally a font and square corners. Every colour in the dock (core/Theme.qml for the bar, core/QsStyle.qml for dropdowns and the quick
 // settings panel) is derived from the active palette here, so switching theme recolours everything live.
 //
 // dock.json:
 //   "theme":        "auto" (default) | a preset id below | "user:<id>" (one of your own themes)
-//   "customThemes": { "<id>": { "name": "My theme", "tint": 0.6, "colors": { "primary": "#…", … } } }
+//   "customThemes": { "<id>": { "name": "My theme", "tint": 0.6, "colors": { "primary": "#…", … },
+//                               "font": "Family" or ["First choice", "Fallback", …] (optional), "square": true (optional) } }
 //   "accent":       optional override of the theme's primary colour ("" = follow the theme)
 // "auto" uses the Material 3 palette DankMaterialShell generates from your wallpaper (read live from
 // ~/.cache/DankMaterialShell/dms-colors.json) and falls back to the Lavender preset without DMS.
@@ -70,7 +71,13 @@ Singleton {
         { id: "ember", name: "Ember", tint: 0.5, colors: {
             primary: "#ff9e64", on_primary: "#1f140f", secondary: "#f7768e", bar: "#120d0b",
             surface_container: "#1f1714", surface_container_high: "#2a201c", surface_container_highest: "#352925",
-            outline_variant: "#4a3a33", on_surface: "#f3e6df", on_surface_variant: "#c9b5ab" } }
+            outline_variant: "#4a3a33", on_surface: "#f3e6df", on_surface_variant: "#c9b5ab" } },
+        // a whole look, not just colours: phosphor green on black, a monospace font, square corners
+        { id: "terminal", name: "Terminal", tint: 0.2, square: true,
+          font: ["JetBrains Mono", "JetBrainsMono Nerd Font", "Fira Code", "Source Code Pro", "Hack", "DejaVu Sans Mono"], colors: {
+            primary: "#5af78e", on_primary: "#000000", secondary: "#3fc56f", bar: "#000000",
+            surface_container: "#070b08", surface_container_high: "#0e1610", surface_container_highest: "#162119",
+            outline_variant: "#1f4d2c", on_surface: "#b9f6c9", on_surface_variant: "#6fbf86" } }
     ]
     readonly property var fallback: presets[0]
 
@@ -96,7 +103,19 @@ Singleton {
         keys.forEach(x => out[x.k] = isHex((colors || {})[x.k]) ? colors[x.k] : fallback.colors[x.k]);
         return out;
     }
-    // id -> { id, name, tint, colors (complete), kind: "auto" | "preset" | "user" }
+    // a theme's "font" (one family or a list of choices) -> the first installed family; "monospace" when a list
+    // names none of them, "" when the theme sets no font
+    function fontList(f) {
+        const l = Array.isArray(f) ? f : (typeof f === "string" ? [f] : []);
+        return l.filter(x => typeof x === "string" && x.trim() !== "").slice(0, 8);
+    }
+    function pickFont(f) {
+        const l = fontList(f);
+        if (!l.length) return "";
+        const have = Qt.fontFamilies();
+        return l.find(x => have.indexOf(x) >= 0) || "monospace";
+    }
+    // id -> { id, name, tint, colors (complete), font (list), square, kind: "auto" | "preset" | "user" }
     function resolve(id) {
         if (!id || id === "auto") {
             if (!dmsAvailable) return { id: "auto", name: "Auto (" + fallback.name + ")", tint: fallback.tint, colors: complete(fallback.colors), kind: "auto" };
@@ -108,16 +127,19 @@ Singleton {
         if (id.indexOf("user:") === 0) {
             const u = custom[id.slice(5)];
             if (u && typeof u === "object")
-                return { id: id, name: u.name || id.slice(5), tint: typeof u.tint === "number" ? u.tint : 1.0, colors: complete(u.colors), kind: "user" };
+                return { id: id, name: u.name || id.slice(5), tint: typeof u.tint === "number" ? u.tint : 1.0, colors: complete(u.colors),
+                         font: fontList(u.font), square: u.square === true, kind: "user" };
         }
         const p = presets.find(x => x.id === id);
-        if (p) return { id: p.id, name: p.name, tint: p.tint, colors: complete(p.colors), kind: "preset" };
+        if (p) return { id: p.id, name: p.name, tint: p.tint, colors: complete(p.colors), font: fontList(p.font), square: p.square === true, kind: "preset" };
         return resolve("auto");
     }
 
     readonly property var active: resolve(current)
     readonly property var palette: active.colors
     readonly property real tint: Math.max(0, Math.min(2, active.tint))
+    readonly property string font: pickFont(active.font)          // "" = the dock's default font
+    readonly property bool square: active.square === true
     function c(key) { return palette[key] || fallback.colors[key] || "#ff00ff"; }
 
     // helpers shared by Theme / QsStyle / the theme editor

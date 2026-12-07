@@ -95,7 +95,7 @@ Item {
                     Segmented { itemWidth: 110; current: Dock.style
                         options: [ { l: "Bar", v: "bar", i: "dock_to_bottom" }, { l: "Segments", v: "segments", i: "view_agenda" }, { l: "Pills", v: "pills", i: "pill" } ]
                         onPicked: v => pg.save({ style: v }) } }
-                SetRow { label: "Corners"
+                SetRow { label: "Corners"; visible: !Themes.square       // the theme sets square corners
                     Segmented { itemWidth: 110; current: Dock.square ? "square" : "round"
                         options: [ { l: "Rounded", v: "round", i: "rounded_corner" }, { l: "Square", v: "square", i: "crop_square" } ]
                         onPicked: v => pg.save({ squareCorners: v === "square" }) } }
