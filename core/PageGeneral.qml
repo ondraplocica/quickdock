@@ -57,7 +57,7 @@ Item {
                 SetRow { label: "Monitor"
                     Segmented { itemWidth: 96; current: Dock.cfg.monitor || ""
                         options: [{ l: "All", v: "", i: "desktop_windows" }].concat(Quickshell.screens.map(s => ({ l: s.name, v: s.name })))
-                        onPicked: v => pg.save({ monitor: v }) } }
+                        onPicked: v => Dock.saveSafely({ monitor: v }) } }   // widgets move bars: close dropdowns first
                 SetRow { label: "Position"
                     Segmented { itemWidth: 96; current: Dock.position
                         options: [ { l: "Top", v: "top", i: "vertical_align_top" }, { l: "Bottom", v: "bottom", i: "vertical_align_bottom" } ]
