@@ -71,8 +71,25 @@ def pw_streams():
         else: (cam if kind == "cam" else mic).append(name)
     return mic, cam, quiet
 
+def cameras_asleep():
+    """True when every camera is a USB device the kernel has suspended. A camera can't send a frame without being
+    resumed, so then nobody is using one and the /proc scan below (about 100 ms of CPU, every few seconds) can be
+    skipped. Any doubt (no USB parent, unreadable state, a camera that is awake or never suspends) means scan."""
+    try: devs = [d for d in os.listdir("/sys/class/video4linux") if d.startswith("video")]
+    except OSError: return False
+    if not devs: return False
+    for d in devs:
+        try:
+            usb = os.path.dirname(os.path.realpath("/sys/class/video4linux/%s/device" % d))   # interface -> USB device
+            if not os.path.exists(os.path.join(usb, "idVendor")): return False
+            with open(os.path.join(usb, "power", "runtime_status")) as f:
+                if f.read().strip() != "suspended": return False
+        except OSError: return False
+    return True
+
 def video_openers():
     res, quiet, me = [], [], os.getuid()
+    if cameras_asleep(): return res, quiet
     try: pids = [p for p in os.listdir("/proc") if p.isdigit()]
     except Exception: return res, quiet
     for pid in pids:
