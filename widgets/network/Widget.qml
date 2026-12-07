@@ -35,34 +35,41 @@ Tile {
         return (b / 1e9).toFixed(2) + " GB";
     }
 
-    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: proc.running = true }
-    Process {
-        id: proc
-        command: ["sh", "-c", "ip route show default 2>/dev/null | head -1; echo ---; cat /proc/net/dev"]
-        stdout: StdioCollector { onStreamFinished: {
-            const parts = text.split("---\n");
-            const route = parts[0] || "", dev = parts[1] || "";
-            let want = w.iface;
-            if (!want) { const m = route.match(/ dev (\S+)/); want = m ? m[1] : ""; }
-            let rxB = 0, txB = 0, name = want, found = false;
-            dev.split("\n").slice(2).forEach(l => {
-                const i = l.indexOf(":"); if (i < 0) return;
-                const n = l.slice(0, i).trim(), f = l.slice(i + 1).trim().split(/\s+/).map(Number);
-                if (want ? n === want : n !== "lo") { rxB += f[0]; txB += f[8]; found = true; if (!want) name = "all"; }
-            });
-            if (!found) return;
-            const now = Date.now();
-            if (w.last && w.shown === name) {
-                const dt = (now - w.last.t) / 1000;
-                if (dt > 0.2) {
-                    w.rx = Math.max(0, (rxB - w.last.rx) / dt); w.tx = Math.max(0, (txB - w.last.tx) / dt);
-                    w.rxH = w.rxH.concat([w.rx]).slice(-w.keep); w.txH = w.txH.concat([w.tx]).slice(-w.keep);
-                    w.rxPeak = Math.max(w.rxPeak, w.rx); w.txPeak = Math.max(w.txPeak, w.tx);
-                    mini.requestPaint(); big.requestPaint();
-                }
+    // Read /proc in place: starting a shell pipeline every second costs more than the numbers are worth.
+    FileView { id: routes; path: "/proc/net/route"; blockLoading: true }
+    FileView { id: devs; path: "/proc/net/dev"; blockLoading: true }
+    Timer { interval: 1000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.sample() }
+    function defaultIface() {           // the IPv4 default route with the lowest metric, like `ip route show default`
+        routes.reload();
+        let best = "", metric = Infinity;
+        routes.text().split("\n").slice(1).forEach(l => {
+            const f = l.trim().split(/\s+/);
+            if (f.length > 6 && f[1] === "00000000" && Number(f[6]) < metric) { best = f[0]; metric = Number(f[6]); }
+        });
+        return best;
+    }
+    function sample() {
+        devs.reload();
+        const dev = devs.text();
+        const want = w.iface || defaultIface();
+        let rxB = 0, txB = 0, name = want, found = false;
+        dev.split("\n").slice(2).forEach(l => {
+            const i = l.indexOf(":"); if (i < 0) return;
+            const n = l.slice(0, i).trim(), f = l.slice(i + 1).trim().split(/\s+/).map(Number);
+            if (want ? n === want : n !== "lo") { rxB += f[0]; txB += f[8]; found = true; if (!want) name = "all"; }
+        });
+        if (!found) return;
+        const now = Date.now();
+        if (w.last && w.shown === name) {
+            const dt = (now - w.last.t) / 1000;
+            if (dt > 0.2) {
+                w.rx = Math.max(0, (rxB - w.last.rx) / dt); w.tx = Math.max(0, (txB - w.last.tx) / dt);
+                w.rxH = w.rxH.concat([w.rx]).slice(-w.keep); w.txH = w.txH.concat([w.tx]).slice(-w.keep);
+                w.rxPeak = Math.max(w.rxPeak, w.rx); w.txPeak = Math.max(w.txPeak, w.tx);
+                mini.requestPaint(); big.requestPaint();
             }
-            w.last = { t: now, rx: rxB, tx: txB }; w.shown = name; w.rxTotal = rxB; w.txTotal = txB;
-        } }
+        }
+        w.last = { t: now, rx: rxB, tx: txB }; w.shown = name; w.rxTotal = rxB; w.txTotal = txB;
     }
     Process { id: ipp; command: ["sh", "-c", "ip -4 -o addr show dev " + (w.shown && w.shown !== "all" ? w.shown : "lo") + " | awk '{print $4}' | head -1"]
         stdout: StdioCollector { onStreamFinished: w.ip = text.trim() } }
