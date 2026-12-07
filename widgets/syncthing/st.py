@@ -3,13 +3,16 @@
 
 Finds the GUI address + API key in Syncthing's config.xml at runtime. The key is only used for the
 loopback request header; it is never printed, logged or passed on a command line.
+
+  st.py            one answer
+  st.py --serve    one answer per line read on stdin, until stdin closes (saves starting Python every poll)
 """
 import json, os, sys, urllib.request, xml.etree.ElementTree as ET
 
 CANDIDATES = ["~/.local/state/syncthing/config.xml", "~/.config/syncthing/config.xml"]
 
 def out(o):
-    print(json.dumps(o))
+    print(json.dumps(o), flush=True)
 
 def main():
     cfgp = next((os.path.expanduser(p) for p in CANDIDATES if os.path.exists(os.path.expanduser(p))), None)
@@ -80,4 +83,9 @@ def main():
         "offline": sum(1 for d in devices if not d["connected"] and not d["paused"]),
     })
 
-main()
+if sys.argv[1:2] == ["--serve"]:
+    try:
+        while sys.stdin.readline(): main()
+    except (BrokenPipeError, KeyboardInterrupt): pass
+else:
+    main()
