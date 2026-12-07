@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Who is using the microphone or camera right now? (read-only, stdlib only)
 
-  privacy.py [ignore-substring ...]    {"ok":true,"mic":["Zen"],"cam":["zoom"]}
+  privacy.py [ignore ...]              {"ok":true,"mic":["Zen"],"cam":["zoom"]}
+  privacy.py --watch [ignore ...]      stays running and prints such a line whenever the answer changes
 
  * mic : PipeWire nodes of class Stream/Input/Audio whose state is "running" (apps recording from a source).
          Streams that only watch a sink's monitor, volume-meter "peak detect" streams and the usual mixer apps are skipped.
@@ -10,7 +11,7 @@
          themselves are ignored: they open the device just to enumerate it.
 Extra args are exact executable basenames / absolute paths to treat as harmless (shown dimmed, never hidden).
 """
-import json, os, shutil, subprocess, sys
+import json, os, selectors, shutil, subprocess, sys
 
 # Streams are only treated as harmless when the *verified* executable (realpath of /proc/<pid>/exe, with the
 # pid taken from the PipeWire client object that owns the node via the daemon's own `pipewire.sec.pid`, never from
@@ -30,7 +31,8 @@ def _resolve(names):
     return out
 STREAM_EXES, VIDEO_EXES = _resolve(STREAM_BINARIES), _resolve(VIDEO_BINARIES)
 # user-supplied extras (explicit choice in widgetConfig.privacy.ignore): exact executable basenames or absolute paths
-extra = set(a for a in sys.argv[1:] if a)
+WATCH = sys.argv[1:2] == ["--watch"]
+extra = set(a for a in sys.argv[1 + WATCH:] if a)
 
 def exe_of(pid):
     try: return os.path.realpath("/proc/%d/exe" % int(pid))
@@ -45,12 +47,12 @@ def pretty(props):
         if v and isinstance(v, str): return v.strip()
     return ""
 
-def pw_streams():
+def pw_dump():
+    try: return json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=4).stdout or "[]")
+    except Exception: return []
+
+def pw_streams(d):
     mic, cam, quiet = [], [], []
-    try:
-        d = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=4).stdout or "[]")
-    except Exception:
-        return mic, cam, quiet
     # daemon-set owner pid per client object (props.pipewire.sec.pid comes from the socket's peer credentials)
     clients = {o.get("id"): ((o.get("info") or {}).get("props") or {}).get("pipewire.sec.pid")
                for o in d if o.get("type") == "PipeWire:Interface:Client"}
@@ -112,12 +114,53 @@ def video_openers():
 
 def uniq(l): return sorted(set(x for x in l if x), key=str.lower)
 
-mic, cam, quiet = pw_streams()
-vcam, vquiet = video_openers()
-cam += vcam
-quiet += vquiet
-seen, q = set(), []
-for x in quiet:
-    k = (x["kind"], x["name"])
-    if k not in seen: seen.add(k); q.append(x)
-print(json.dumps({"ok": True, "mic": uniq(mic), "cam": uniq(cam), "quiet": q}))
+def answer(objs):
+    mic, cam, quiet = pw_streams(objs)
+    vcam, vquiet = video_openers()
+    cam += vcam
+    quiet += vquiet
+    seen, q = set(), []
+    for x in quiet:
+        k = (x["kind"], x["name"])
+        if k not in seen: seen.add(k); q.append(x)
+    return json.dumps({"ok": True, "mic": uniq(mic), "cam": uniq(cam), "quiet": q})
+
+def watch():
+    """`pw-dump -m` prints the whole graph once, then each changed object (whole, with every info field) as it
+    changes, and {"id": N, "info": null} when one goes away. Keeping that graph here means a stream starting or
+    stopping is seen at once without polling. Cameras used directly (not through PipeWire) have no such event, so
+    they are checked every 3 s, which costs a few sysfs reads while every camera is asleep. Exits when the dock
+    closes stdin or pw-dump dies; the widget starts it again."""
+    graph, buf, last, dec = {}, "", None, json.JSONDecoder()
+    try: mon = subprocess.Popen(["pw-dump", "-m", "-N"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError: mon = None
+    sel = selectors.DefaultSelector()
+    sel.register(sys.stdin, selectors.EVENT_READ, "in")
+    if mon: sel.register(mon.stdout, selectors.EVENT_READ, "pw")
+    while True:
+        for key, _ in sel.select(3):
+            if key.data == "in":
+                if not os.read(sys.stdin.fileno(), 4096): return
+                continue
+            chunk = os.read(mon.stdout.fileno(), 1 << 16)
+            if not chunk: return
+            buf += chunk.decode("utf-8", "replace")
+            if len(buf) > 64 << 20: return     # not JSON we understand; let the widget start over
+            while "\n]" in buf:                # each update is one array whose closing bracket starts a line
+                try: objs, end = dec.raw_decode(buf.lstrip())
+                except ValueError: break
+                buf = buf.lstrip()[end:]
+                for o in objs if isinstance(objs, list) else []:
+                    if not isinstance(o, dict) or "id" not in o: continue
+                    if o.get("info") is None and "type" not in o: graph.pop(o["id"], None)
+                    else: graph[o["id"]] = o
+        now = answer(list(graph.values()))
+        if now != last:
+            print(now, flush=True)
+            last = now
+
+if WATCH:
+    try: watch()
+    except (BrokenPipeError, KeyboardInterrupt): pass
+else:
+    print(answer(pw_dump()))
