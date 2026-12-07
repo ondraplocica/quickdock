@@ -59,13 +59,13 @@ user opts in.
 
 ### Settings and config
 
-- `dock.json`: `glass` (bool, default false), `glassLive` (bool, default false), `glassTint` (0..1, default 0.10) and
-  `glassPopTint` (0..1, default 0.42). Read them through `Dock`.
-- Settings → General → the "Bar" card gets a `Glass` toggle below the "Style" row. Below it a `Live glass` toggle
-  appears, shown only while Glass is on. (Our call. Per CLAUDE.md, no helper text.)
-- With Glass on, the "Bar opacity" and "Dropdown opacity" rows read and write `glassTint` and `glassPopTint` instead,
-  labelled "Bar tint" and "Dropdown tint". The opacity keys stay untouched, so turning Glass off gives back the old
-  look. (Our call.)
+- `dock.json`: `glass` (bool, default false), `glassLive` (bool, default false), `glassTint` (0..1, default 0.10),
+  `glassPopTint` (0..1, default 0.42) and `glassEdge` (0..1, default 0.4). Read them through `Dock`.
+- Settings → Theme gets a "Glass" card: a `Glass` toggle, then, shown only while Glass is on, `Live glass`, `Edges`,
+  `Bar tint` and `Dropdown tint`. (Changed on 2026-12-07: the rows first sat in General's "Bar" card, but Glass is a
+  theme choice and the user looked for it on the Theme page. Per CLAUDE.md, no helper text.)
+- While Glass is on, General hides "Bar opacity" and "Dropdown opacity", since the tints replace them. The opacity keys
+  stay untouched, so turning Glass off gives back the old look. (Our call.)
 - Changing `glass` must not rebuild the bar, unless the build needs a rebuild; if it does, save through
   `Dock.saveSafely(...)`.
 

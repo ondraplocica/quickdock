@@ -95,14 +95,6 @@ Item {
                     Segmented { itemWidth: 110; current: Dock.style
                         options: [ { l: "Bar", v: "bar", i: "dock_to_bottom" }, { l: "Segments", v: "segments", i: "view_agenda" }, { l: "Pills", v: "pills", i: "pill" } ]
                         onPicked: v => pg.save({ style: v }) } }
-                SetRow { label: "Glass"
-                    Toggle { checked: Dock.glass; onToggled: v => pg.save({ glass: v }) } }
-                SetRow { label: "Live glass"; visible: Dock.glass && Dock.liveGlassAvailable
-                    Toggle { checked: Dock.glassLive; onToggled: v => pg.save({ glassLive: v }) } }
-                SetRow { label: "Glass edges"; visible: Dock.glass
-                    Step { valueText: Math.round(Dock.glassEdge * 100) + "%"
-                        onMinus: pg.save({ glassEdge: Math.max(0, pg.round2(Dock.glassEdge - 0.1)) })
-                        onPlus: pg.save({ glassEdge: Math.min(1, pg.round2(Dock.glassEdge + 0.1)) }) } }
                 SetRow { label: "Corners"
                     Segmented { itemWidth: 110; current: Dock.square ? "square" : "round"
                         options: [ { l: "Rounded", v: "round", i: "rounded_corner" }, { l: "Square", v: "square", i: "crop_square" } ]
@@ -111,13 +103,11 @@ Item {
                     Step { valueText: Math.round(Dock.uiScale * 100) + "%"
                         onMinus: pg.save({ scale: Math.max(0.7, pg.round2(Dock.uiScale - 0.05)) })
                         onPlus: pg.save({ scale: Math.min(1.6, pg.round2(Dock.uiScale + 0.05)) }) } }
-                // with Glass on this row steps the glass tint; `opacity` stays as it was for when Glass goes off
-                SetRow { label: Dock.glass ? "Bar tint" : "Bar opacity"
-                    Step { valueText: Math.round((Dock.glass ? Dock.glassTint : Dock.barOpacity) * 100) + "%"
-                        onMinus: Dock.glass ? pg.save({ glassTint: Math.max(0, pg.round2(Dock.glassTint - 0.05)) })
-                                            : pg.save({ opacity: Math.max(0.1, pg.round2(Dock.barOpacity - 0.05)) })
-                        onPlus: Dock.glass ? pg.save({ glassTint: Math.min(1, pg.round2(Dock.glassTint + 0.05)) })
-                                           : pg.save({ opacity: Math.min(1, pg.round2(Dock.barOpacity + 0.05)) }) } }
+                // with Glass on the glass tint (Theme page) replaces opacity, which stays as it was for when Glass goes off
+                SetRow { label: "Bar opacity"; visible: !Dock.glass
+                    Step { valueText: Math.round(Dock.barOpacity * 100) + "%"
+                        onMinus: pg.save({ opacity: Math.max(0.1, pg.round2(Dock.barOpacity - 0.05)) })
+                        onPlus: pg.save({ opacity: Math.min(1, pg.round2(Dock.barOpacity + 0.05)) }) } }
                 SetRow { label: "Segment spacing"
                     Step { valueText: Dock.segSpacing + " px"
                         onMinus: pg.save({ spacing: Math.max(0, Dock.segSpacing - 2) })
@@ -130,13 +120,11 @@ Item {
                     Step { valueText: Math.round(Dock.dropScale * 100) + "%"
                         onMinus: pg.save({ dropdownScale: Math.max(0.7, pg.round2(Dock.dropScale - 0.05)) })
                         onPlus: pg.save({ dropdownScale: Math.min(1.8, pg.round2(Dock.dropScale + 0.05)) }) } }
-                // likewise: with Glass on this steps the dropdown glass tint and leaves `panelOpacity` alone
-                SetRow { label: Dock.glass ? "Dropdown tint" : "Dropdown opacity"
-                    Step { valueText: Math.round((Dock.glass ? Dock.glassPopTint : QsStyle.alpha) * 100) + "%"
-                        onMinus: Dock.glass ? pg.save({ glassPopTint: Math.max(0, pg.round2(Dock.glassPopTint - 0.05)) })
-                                            : pg.save({ panelOpacity: Math.max(0.30, pg.round2(QsStyle.alpha - 0.05)) })
-                        onPlus: Dock.glass ? pg.save({ glassPopTint: Math.min(1, pg.round2(Dock.glassPopTint + 0.05)) })
-                                           : pg.save({ panelOpacity: Math.min(1.0, pg.round2(QsStyle.alpha + 0.05)) }) } }
+                // likewise for `panelOpacity`
+                SetRow { label: "Dropdown opacity"; visible: !Dock.glass
+                    Step { valueText: Math.round(QsStyle.alpha * 100) + "%"
+                        onMinus: pg.save({ panelOpacity: Math.max(0.30, pg.round2(QsStyle.alpha - 0.05)) })
+                        onPlus: pg.save({ panelOpacity: Math.min(1.0, pg.round2(QsStyle.alpha + 0.05)) }) } }
             }
 
             SetCard {
