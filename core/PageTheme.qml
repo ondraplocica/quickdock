@@ -20,6 +20,20 @@ Item {
     property bool showImport: false
     Timer { id: copied; interval: 1500 }      // Export shows "Copied" while running
 
+    function round2(v) { return Math.round(v * 100) / 100; }
+    // [-] value [+]  (as on the General page)
+    component Step: Row {
+        id: stp
+        property string valueText: ""
+        signal minus()
+        signal plus()
+        spacing: 8
+        IconButton { width: 30; height: 30; radius: 15; icon: "remove"; onClicked: stp.minus() }
+        Text { anchors.verticalCenter: parent.verticalCenter; width: 56; horizontalAlignment: Text.AlignHCenter
+            text: stp.valueText; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.features: { "tnum": 1 } }
+        IconButton { width: 30; height: 30; radius: 15; icon: "add"; onClicked: stp.plus() }
+    }
+
     function select(id) { Dock.save({ theme: id, accent: "" }); confirmDelete = false; msg = ""; }
     function saveUser(key, obj) {
         const ct = Object.assign({}, Themes.custom);
@@ -166,6 +180,27 @@ Item {
                         invalid: text !== "" && !Themes.isHex(text.trim())
                         onEdited: t => { if (t.trim() === "") Dock.save({ accent: "" }); else if (Themes.isHex(t.trim())) Dock.save({ accent: t.trim() }); } }
                 }
+            }
+
+            // ---- glass (core/GlassBackdrop.qml, core/GlassPanel.qml); its tints replace the bar and dropdown opacity ----
+            SetCard {
+                width: parent.width; title: "Glass"
+                SetRow { label: "Glass"
+                    Toggle { checked: Dock.glass; onToggled: v => Dock.save({ glass: v }) } }
+                SetRow { label: "Live glass"; visible: Dock.glass && Dock.liveGlassAvailable
+                    Toggle { checked: Dock.glassLive; onToggled: v => Dock.save({ glassLive: v }) } }
+                SetRow { label: "Edges"; visible: Dock.glass
+                    Step { valueText: Math.round(Dock.glassEdge * 100) + "%"
+                        onMinus: Dock.save({ glassEdge: Math.max(0, pg.round2(Dock.glassEdge - 0.1)) })
+                        onPlus: Dock.save({ glassEdge: Math.min(1, pg.round2(Dock.glassEdge + 0.1)) }) } }
+                SetRow { label: "Bar tint"; visible: Dock.glass
+                    Step { valueText: Math.round(Dock.glassTint * 100) + "%"
+                        onMinus: Dock.save({ glassTint: Math.max(0, pg.round2(Dock.glassTint - 0.05)) })
+                        onPlus: Dock.save({ glassTint: Math.min(1, pg.round2(Dock.glassTint + 0.05)) }) } }
+                SetRow { label: "Dropdown tint"; visible: Dock.glass
+                    Step { valueText: Math.round(Dock.glassPopTint * 100) + "%"
+                        onMinus: Dock.save({ glassPopTint: Math.max(0, pg.round2(Dock.glassPopTint - 0.05)) })
+                        onPlus: Dock.save({ glassPopTint: Math.min(1, pg.round2(Dock.glassPopTint + 0.05)) }) } }
             }
 
             // ---- editor (your themes only) ----
