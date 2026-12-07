@@ -8,9 +8,12 @@ Tile {
     implicitWidth: 92
     property real temp: 0
     property real util: 0
-    Timer { interval: 2000; running: true; repeat: true; triggeredOnStart: true; onTriggered: p.running = true }
-    Process { id: p; command: ["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits"]
-        stdout: StdioCollector { onStreamFinished: { const f = text.trim().split(/,\s*/); if (f.length >= 2) { w.temp = parseFloat(f[0]); w.util = parseFloat(f[1]); } } } }
+    // One nvidia-smi that prints a line every 2 s: starting it costs about 20 ms of CPU, so it is started once.
+    Process { id: p; running: true
+        command: ["nvidia-smi", "--query-gpu=temperature.gpu,utilization.gpu", "--format=csv,noheader,nounits", "-l", "2"]
+        stdout: SplitParser { onRead: data => { const f = data.trim().split(/,\s*/); if (f.length >= 2) { w.temp = parseFloat(f[0]); w.util = parseFloat(f[1]); } } }
+        onExited: again.restart() }
+    Timer { id: again; interval: 10000; onTriggered: p.running = true }
     property color tint: temp > 85 ? Theme.bad : (temp > 75 ? Theme.warn : Theme.good)
     Behavior on tint { ColorAnimation { duration: 500 } }
     Column { anchors.centerIn: parent
