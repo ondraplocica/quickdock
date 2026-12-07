@@ -21,7 +21,6 @@ Tile {
             Text { text: "GPU"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; anchors.baseline: t1.baseline }
             Text { id: t1; text: Math.round(w.temp) + "°"; color: w.tint; font.family: Theme.font; font.pixelSize: 16; font.weight: Font.Bold } }
         Rectangle { width: 56; height: 4; radius: 2; color: Theme.tileFill; anchors.horizontalCenter: parent.horizontalCenter
-            Rectangle { height: 4; radius: 2; color: w.tint; width: Math.max(4, parent.width * w.util / 100)
-                Behavior on width { NumberAnimation { duration: 600; easing.type: Easing.OutCubic } } } }
+            Rectangle { height: 4; radius: 2; color: w.tint; width: Math.max(4, Math.round(parent.width * w.util / 100)) } }   // not animated: it changes every 2 s
     }
 }
