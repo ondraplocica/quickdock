@@ -92,6 +92,7 @@ live. The most useful keys:
 | `panelOpacity` | `0.3` to `1` | dropdown / quick-settings opacity (lower = more blur behind) |
 | `glass` | `true` / `false` | Liquid Glass look for the bar, dropdowns and quick settings (off by default) |
 | `glassTint`, `glassPopTint` | `0` to `1` | glass tint on the bar (default `0.1`) and on dropdowns (default `0.42`) |
+| `glassEdge` | `0` to `1` | brightness of the glass edges (default `0.4`) |
 | `glassLive` | `true` / `false` | the glass follows the windows behind it, not just the wallpaper (off by default; needs Hyprland's window close animations) |
 | `glassWallpaper` | path | the picture the bar's glass bends; by default DankMaterialShell's wallpaper |
 | `theme` | `"auto"`, a preset id, `"user:<id>"` | colours; `"auto"` = DankMaterialShell's palette (Lavender without DMS) |

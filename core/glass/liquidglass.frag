@@ -224,7 +224,7 @@ void main()
     // thin border line right at the edge (anti-aliased), brighter on the lit side
     if (ringW > 0.0) {
         float ring = 1.0 - smoothstep(ringW * 0.5, ringW * 0.5 + 1.0, t);
-        col = mix(col, rimCol, ring * (0.55 + 0.35 * clamp(facing * 0.5 + 0.5, 0.0, 1.0)));
+        col = mix(col, rimCol, ring * (0.55 + 0.35 * clamp(facing * 0.5 + 0.5, 0.0, 1.0)) * clamp(rim / 0.45, 0.0, 1.0));   // quickdock: line strength follows rim
     }
 
     // ringW < 0: "corner light" border. A line (|ringW| px) that runs all the way round the glass and fades out only at the
