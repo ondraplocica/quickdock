@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Peripheral battery helper (stdlib, read-only).
-  periph.py solaar    -> Logitech devices from `solaar show` (slow, ~6 s)
+  periph.py solaar    -> Logitech devices read from the receiver over HID++ (`--force`: from `solaar show`, slow, ~6 s)
   periph.py system    -> upower devices + connected Bluetooth devices + a wired Keychron row when it has no battery source
 Output: {"ok":true,"devices":[{"id","name","kind","pct":0-100|null,"state":"charging|discharging|full|wired|asleep|unknown","source","stale"?,"ts"?}]}
 A Logitech device that is asleep has no battery reading; its last known reading is kept in a private cache and returned with "stale":true.
 Names come from hardware: the widget renders them PlainText.
 """
-import glob, json, os, re, stat, subprocess, sys, time
+import glob, json, os, re, select, stat, subprocess, sys, time
 def sh(cmd, timeout=20):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except Exception: return ""
@@ -39,10 +39,9 @@ def parse_solaar(text):
     return devs        # entries without a reading = asleep / offline; see with_last_known()
 
 CACHE_MAX_AGE = 14 * 86400
-SOLAAR_MIN_INTERVAL = 10 * 365 * 86400   # effectively never: `solaar show` starts a second Solaar process that talks to the same
-                                         # receiver and REWRITES ~/.config/solaar/config.yaml. That is suspected of leaving the running
-                                         # Solaar app unaware of the mouse waking up (settings like the thumb-wheel direction then
-                                         # revert and are not re-applied). Only `periph.py solaar --force` (explicit) queries.
+# `solaar show` starts a second Solaar process that talks to the same receiver and REWRITES ~/.config/solaar/config.yaml;
+# that is suspected of making the running Solaar app miss the mouse waking up. So readings come from hidpp_devices(),
+# and `periph.py solaar --force` is the only way to run `solaar show`.
 def _cache_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     d = os.path.join(base, "quickdock")
@@ -52,11 +51,6 @@ def _cache_dir():
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022: return None
     except OSError: return None
     return d
-
-def last_query_time():
-    d = _cache_dir(); c = _load_cache(d) if d else {}
-    m = c.get("_meta")
-    return int(m.get("last_query", 0)) if isinstance(m, dict) else 0
 
 def _load_cache(d):
     f = os.path.join(d, "periph-last.json")
@@ -98,7 +92,7 @@ def with_last_known(devs, now=None, queried=False):
             out.append({"id": "solaar:cached:" + key, "name": key, "kind": (str(c.get("kind")) if str(c.get("kind")) in KNOWN_KINDS and c.get("kind") != "device" else guess_kind(key)), "pct": int(c.get("pct", 0)),
                         "state": "asleep", "source": "solaar", "stale": True, "ts": int(c.get("ts", 0))})
     cache = {k: v for k, v in cache.items() if isinstance(v, dict) and now - int(v.get("ts", 0)) < CACHE_MAX_AGE}
-    if queried: meta = {"last_query": now}
+    if queried: meta = {"last_query": now}   # only the time of the last `solaar show`; kept for compatibility
     if isinstance(meta, dict): cache["_meta"] = {"last_query": int(meta.get("last_query", 0))}
     if d: _save_cache(d, dict(list(cache.items())[:50]))
     return out
@@ -157,6 +151,83 @@ def wired_keychron(have):
             out.append({"id": "wired:" + n, "name": n, "kind": "keyboard", "pct": None, "state": "wired", "source": "usb"})
     return out
 
+# Logitech batteries straight from the receiver over HID++ (the kernel has no driver for Bolt receivers, so upower
+# never sees them). Read-only requests with our own software id: no second Solaar process, no config rewrite.
+
+SWID = 0x0B   # our software id: replies are matched on it, so traffic for Solaar (or from it) is skipped
+KINDS = {0: "keyboard", 2: "numpad", 3: "mouse", 4: "touchpad", 5: "trackball", 8: "headset"}
+
+def hidpp_nodes():
+    """Logitech receivers / devices whose hidraw node carries HID++ long reports (vendor page 0xFF00, report id 0x11)"""
+    out = []
+    for h in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            if ":0000046D:" not in open(h + "/device/uevent").read().upper(): continue
+            rd = open(h + "/device/report_descriptor", "rb").read()
+        except OSError: continue
+        if b"\x06\x00\xff" in rd and b"\x85\x11" in rd: out.append("/dev/" + os.path.basename(h))
+    return out
+
+class Dev:
+    def __init__(self, fd, idx): self.fd, self.idx = fd, idx
+    def call(self, feat, fn, params=b"", timeout=1.0):
+        """one HID++ 2.0 request; returns the reply params, or None (error, asleep, no reply)"""
+        msg = bytes([0x11, self.idx, feat, (fn << 4) | SWID]) + params
+        os.write(self.fd, msg.ljust(20, b"\0"))
+        end = time.monotonic() + timeout
+        while (left := end - time.monotonic()) > 0:
+            if not select.select([self.fd], [], [], left)[0]: break
+            r = os.read(self.fd, 64)
+            if len(r) < 7 or r[1] != self.idx: continue
+            if r[0] == 0x10 and r[2] == 0x8F and r[3] == feat: return None        # HID++ 1.0 error: unpaired or asleep
+            if r[0] != 0x11: continue
+            if r[2] == 0xFF and r[3] == feat and r[4] == ((fn << 4) | SWID): return None   # HID++ 2.0 error
+            if r[2] == feat and r[3] == ((fn << 4) | SWID): return r[4:]
+        return None
+    def feature(self, fid):
+        r = self.call(0, 0, bytes([fid >> 8, fid & 0xFF]))
+        return r[0] if r and r[0] else None
+    def name(self):
+        f = self.feature(0x0005)
+        if f is None: return None
+        r = self.call(f, 0)
+        if not r: return None
+        n, s = r[0], b""
+        while len(s) < n:
+            part = self.call(f, 1, bytes([len(s)]))
+            if not part: break
+            s += part[: n - len(s)]
+        k = self.call(f, 2)
+        return s.decode("utf-8", "replace").strip("\0 "), KINDS.get(k[0], "device") if k else "device"
+    def battery(self):
+        f = self.feature(0x1004)                                       # UNIFIED_BATTERY
+        if f is not None:
+            r = self.call(f, 1)
+            if r: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
+        f = self.feature(0x1000)                                       # BATTERY_STATUS
+        if f is not None:
+            r = self.call(f, 0)
+            if r and r[0]: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
+        return None
+
+def hidpp_devices():
+    """[{name, kind, pct|None, state}] for every paired HID++ 2.0 device that answers; asleep ones come back with pct None"""
+    out = []
+    for node in hidpp_nodes():
+        try: fd = os.open(node, os.O_RDWR | os.O_NONBLOCK)
+        except OSError: continue
+        try:
+            for idx in range(1, 7):
+                d = Dev(fd, idx)
+                nk = d.name()
+                if not nk: continue
+                b = d.battery()
+                out.append({"id": "solaar:%d:%s" % (idx, nk[0]), "name": clean(nk[0]), "kind": nk[1], "pct": b[0] if b else None,
+                             "state": b[1] if b else "unknown", "source": "solaar"})
+        except OSError: pass
+        finally: os.close(fd)
+    return out
+
 def dedupe(devs):
     seen, out = set(), []
     for d in devs:
@@ -169,10 +240,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["solaar"]:
         now = int(time.time())
-        if "--force" not in a and 0 <= now - last_query_time() < SOLAAR_MIN_INTERVAL:
-            devs = with_last_known([], now)                   # cached readings only: no traffic to the mouse
-        else:
-            devs = with_last_known(parse_solaar(sh(["solaar", "show"], 25)), now, queried=True)
+        if "--force" in a: devs = with_last_known(parse_solaar(sh(["solaar", "show"], 25)), now, queried=True)
+        else: devs = with_last_known(hidpp_devices(), now)    # asleep devices come back from the cache, stale:true
         print(json.dumps({"ok": True, "devices": devs}))
     elif a[:1] == ["system"]:
         devs = dedupe(upower_devices() + bluetooth_devices())
