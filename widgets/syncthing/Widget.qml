@@ -19,7 +19,7 @@ Tile {
     readonly property string label: overall === "idle" ? "Up to date" : (overall === "syncing" ? "Syncing " + st.pct + "%"
         : (overall === "scanning" ? "Scanning" : (overall === "outofsync" ? "Out of sync" : (overall === "error" ? "Error" : "Not running"))))
 
-    function toggle() { pop.open = !pop.open; if (pop.open) poll.running = true; }
+    function toggle() { pop.open = !pop.open; if (pop.open) w.ask(); }
     function action(arg) { toggle(); }
     onClicked: toggle()
     function openGui() { if (ok && st.gui) Dock.launch(["xdg-open", st.gui]); }
@@ -38,11 +38,21 @@ Tile {
         return (b / 1e9).toFixed(2) + " GB";
     }
 
-    Timer { interval: pop.open ? 3000 : (w.busy ? 4000 : 15000); running: true; repeat: true; triggeredOnStart: true; onTriggered: if (!poll.running) poll.running = true }
+    // st.py --serve stays running and answers one JSON line for each line it reads.
+    property bool asking: false
+    function ask() {
+        if (w.asking) return;
+        w.asking = true;
+        if (poll.running) poll.write("\n"); else poll.running = true;
+    }
+    Timer { interval: pop.open ? 3000 : (w.busy ? 4000 : 15000); running: true; repeat: true; triggeredOnStart: true; onTriggered: w.ask() }
     Process {
         id: poll
-        command: ["python3", "-I", w.script]
-        stdout: StdioCollector { onStreamFinished: { try { w.st = JSON.parse(text); } catch (e) { w.st = ({ ok: false, error: "down" }); } } }
+        command: ["python3", "-I", w.script, "--serve"]
+        stdinEnabled: true
+        onStarted: if (w.asking) write("\n")
+        onExited: w.asking = false
+        stdout: SplitParser { onRead: data => { w.asking = false; try { w.st = JSON.parse(data); } catch (e) { w.st = ({ ok: false, error: "down" }); } } }
     }
 
     Row {
