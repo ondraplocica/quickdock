@@ -1,12 +1,11 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
-import Quickshell.Services.Pipewire
 import "../../core"
 
 // Privacy indicator: invisible (zero width) while idle; shows an orange mic and/or green camera glyph while an
-// app is recording / using the camera. Click lists the apps. Detection is privacy.py (running PipeWire capture
-// streams + processes holding /dev/video*), re-run immediately whenever the PipeWire graph changes and every 3 s.
+// app is recording / using the camera. Click lists the apps. Detection is privacy.py --watch (running PipeWire capture
+// streams + processes holding /dev/video*), one process that reports each change.
 // Config (dock.json -> widgetConfig.privacy): { "ignore": ["some-app"], "alwaysShow": false }
 Tile {
     id: w
@@ -26,22 +25,27 @@ Tile {
     onClicked: toggle()
 
     // ---------- detection ----------
-    function poll() { if (!pp.running) { pp.command = ["python3", "-I", script].concat(ignore); pp.running = true; } }
-    Timer { interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.poll() }
-    Timer { id: soon; interval: 350; onTriggered: w.poll() }
-    Connections { target: Pipewire.nodes; function onValuesChanged() { soon.restart(); } }   // an app opened / closed a stream
+    // privacy.py --watch stays running and prints a line whenever the answer changes; it exits when stdin closes.
+    function apply(line) {
+        try {
+            const r = JSON.parse(line);
+            if (!r.ok) return;
+            if (JSON.stringify(r.mic) !== JSON.stringify(w.mic)) w.mic = r.mic;
+            if (JSON.stringify(r.cam) !== JSON.stringify(w.cam)) w.cam = r.cam;
+            const q = r.quiet || [];
+            if (JSON.stringify(q) !== JSON.stringify(w.quiet)) w.quiet = q;
+        } catch (e) { }
+    }
+    readonly property string ignoreKey: ignore.join("\n")
+    onIgnoreKeyChanged: if (pp.running) pp.running = false; else again.restart()
+    Timer { id: again; interval: 5000; onTriggered: pp.running = true }
     Process {
         id: pp
-        stdout: StdioCollector { onStreamFinished: {
-            try {
-                const r = JSON.parse(text);
-                if (r.ok) {
-                    if (JSON.stringify(r.mic) !== JSON.stringify(w.mic)) w.mic = r.mic;
-                    if (JSON.stringify(r.cam) !== JSON.stringify(w.cam)) w.cam = r.cam;
-                    const q = r.quiet || [];
-                    if (JSON.stringify(q) !== JSON.stringify(w.quiet)) w.quiet = q;
-                }
-            } catch (e) { } } }
+        running: true
+        stdinEnabled: true
+        command: ["python3", "-I", w.script, "--watch"].concat(w.ignore)
+        stdout: SplitParser { onRead: data => w.apply(data) }
+        onExited: again.restart()
     }
 
     // ---------- bar glyphs ----------
