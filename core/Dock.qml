@@ -73,6 +73,8 @@ Singleton {
     }
     readonly property real glassTint: Glass.clamp01(cfg.glassTint, 0.10)
     readonly property real glassPopTint: Glass.clamp01(cfg.glassPopTint, 0.42)
+    // edge lighting (rim, edge line, sheen) as a share of MacShell's strength; full strength looked too bright
+    readonly property real glassEdge: Glass.clamp01(cfg.glassEdge, 0.4)
     readonly property bool square: !!cfg.squareCorners
     readonly property int segSpacing: cfg.spacing !== undefined ? cfg.spacing : 8
     readonly property string dropdownSide: ["below", "above", "auto"].indexOf(cfg.dropdownSide) >= 0 ? cfg.dropdownSide : "below"

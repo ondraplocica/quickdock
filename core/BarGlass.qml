@@ -24,7 +24,7 @@ GlassPanel {
     // more than GlassPanel's default: white text must stay readable over a bright wallpaper
     adaptive: neutral ? 0 : 0.6
     liquid: neutral ? 0 : 1
-    rim: neutral ? 0 : 0.45
+    rim: neutral ? 0 : 0.45 * Dock.glassEdge
     grain: neutral ? 0 : 0.0045
     saturation: neutral ? 1 : 1.25
 }
