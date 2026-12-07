@@ -33,15 +33,17 @@ Tile {
     function toggle() { if (!pop.open) pollNow(); pop.open = !pop.open; }
     // Fold the power row / device list only after the dropdown has faded out, so nothing jumps on reopen.
     Timer { id: resetPage; interval: 450; onTriggered: { w.powerOpen = false; w.devOpen = false; } }
-    Connections { target: pop; function onOpenChanged() { if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
+    Connections { target: pop; function onOpenChanged() { Quick.watch(pop.open); if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
+    Component.onDestruction: if (pop.open) Quick.watch(false)
     onClicked: toggle()
     // `ipc call dock settings quicksettings` and the gear in the footer: the settings window
     function openSettings() { pop.open = false; Dock.openSettings("general", ""); }
-    function pollNow() { pEth.running = true; Quick.poll(); pUp.running = true; pBright.running = true; }
+    function pollNow() { pEth.running = true; pUp.running = true; pBright.running = true; }   // Quick's states: Quick.watch
     function run(cmd) { Quickshell.execDetached(cmd); }
     function later() { repoll.restart(); }
     Timer { id: repoll; interval: 1200; onTriggered: w.pollNow() }
-    Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.pollNow() }
+    // closed, only the bar icon's network state needs refreshing; Quick polls its own states (see Quick.watch)
+    Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true; onTriggered: if (pop.open) w.pollNow(); else pEth.running = true }
 
     function setMicVol(v) { if (source && source.audio) { source.audio.volume = v; if (source.audio.muted && v > 0) source.audio.muted = false; } }
     readonly property var mp: Mpris.players.values.find(x => x.isPlaying) ?? Mpris.players.values[0] ?? null

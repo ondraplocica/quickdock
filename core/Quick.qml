@@ -130,7 +130,7 @@ Singleton {
                     q.later();
                 } }
             }
-            property Timer tick: Timer { interval: 8000; running: !!ut.modelData.state; repeat: true; triggeredOnStart: true
+            property Timer tick: Timer { interval: q.pollInterval; running: !!ut.modelData.state; repeat: true; triggeredOnStart: true
                 onTriggered: if (!ut.act.running && !ut.st.running) ut.st.running = true }
             property Connections c: Connections { target: q
                 function onTilePollChanged() { if (ut.modelData.state && !ut.act.running && !ut.st.running) ut.st.running = true; } }
@@ -157,7 +157,13 @@ Singleton {
     function hasState(id) { if (["dnd", "night", "dark", "vpn", "awake"].indexOf(id) >= 0) return true; const t = userTile(id); return !!(t && t.state); }
 
     function poll() { pNight.running = true; pDark.running = true; pVpn.running = true; pDnd.running = true; tilePoll++; }
-    Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true; onTriggered: q.poll() }
+    // Views that show these states (quick settings, the notifications dropdown, quick tiles on the bar) call watch(true)
+    // while visible and watch(false) after. With none open a slow poll keeps the states roughly right; opening one polls
+    // at once. Polling every 8 s with nobody looking cost a few processes every time (dms ipc alone ~0.1 s of CPU).
+    property int viewers: 0
+    readonly property int pollInterval: viewers > 0 ? 8000 : 60000
+    function watch(on) { viewers = Math.max(0, viewers + (on ? 1 : -1)); if (on) poll(); }
+    Timer { interval: q.pollInterval; running: true; repeat: true; triggeredOnStart: true; onTriggered: q.poll() }
     Timer { id: repoll; interval: 1200; onTriggered: q.poll() }
     function later() { repoll.restart(); }
 
