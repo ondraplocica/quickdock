@@ -69,7 +69,7 @@ Item {
     // ---------- device list ----------
     Text { x: 4; y: 0; text: "DEVICES · eye = show on the bar, click a name to rename"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
     Text { visible: s.all.length === 0; x: 4; y: 30; width: 640; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12
-        text: (s.sysDone && s.solDone) ? "No devices detected. Logitech devices (Solaar), Bluetooth and upower devices appear here." : "Detecting devices… (Logitech via Solaar can take a few seconds)" }
+        text: (s.sysDone && s.solDone) ? "No devices detected" : "Detecting devices…" }
     Flickable {
         x: 0; y: 22; width: 700; height: s.height - 22
         contentHeight: col.implicitHeight; clip: true; boundsBehavior: Flickable.StopAtBounds

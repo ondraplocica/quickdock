@@ -110,7 +110,7 @@ dropdowns, then `systemctl --user restart quickdock`.
 | `folder` | A stack of pinned apps / files / folders (`folder:work` for more) | |
 | `github` | Contribution heatmap, open PRs, review requests | `gh` logged in |
 | `kdeconnect` | Phone battery, ring, ping, send clipboard | `kdeconnect-cli`; `widgetConfig.kdeconnect.device` |
-| `peripherals` | Batteries of Logitech (Solaar), Bluetooth and other upower devices as rings (also a "Wired" row for a USB Keychron) | `upower`; `solaar` optional |
+| `peripherals` | Batteries of Logitech, Bluetooth and other upower devices as rings (also a "Wired" row for a USB Keychron) | `upower`; Solaar's udev rules for Logitech |
 | `tailscale` | Tailnet status and peers | `tailscale` |
 | `syncthing` | Syncthing folders and devices | Syncthing running |
 | `privacy` | Mic / camera / screen-share indicator | |

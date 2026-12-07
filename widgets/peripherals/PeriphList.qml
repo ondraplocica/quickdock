@@ -79,7 +79,7 @@ Item {
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: list.wiredToggled(!list.showWired) } } }
         // ---------------- normal mode ----------------
         Text { visible: !list.editing && list.devices.length === 0; width: parent.width; wrapMode: Text.WordWrap; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12; height: 52
-            text: list.loading ? "Checking…" : "No devices with a battery reading. Logitech via Solaar, Bluetooth and upower devices appear here." }
+            text: list.loading ? "Checking…" : "No devices with a battery reading" }
         Repeater { model: list.editing ? [] : list.devices
             delegate: Item { required property var modelData; width: parent.width; height: 52
                 Rectangle { anchors.fill: parent; radius: 12; color: Theme.tileFill; border.width: 1; border.color: Theme.hairline }
