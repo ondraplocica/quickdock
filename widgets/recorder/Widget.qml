@@ -47,7 +47,12 @@ Tile {
     function openFolder() { Dock.launch(["xdg-open", dir]); }
 
     Timer { id: startDelay; interval: 350; onTriggered: act.running = true }     // let the dropdown close before capturing
-    Timer { interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: w.pollNow() }
+    // recorder.py keeps its state in this file, so it changes whenever any bar starts or stops a recording. Ask
+    // for the status then, and every 3 s while recording to notice a recorder that died.
+    FileView { path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/quickdock-recorder.json"
+        watchChanges: true; printErrors: false; onFileChanged: w.pollNow() }
+    Timer { interval: 3000; running: w.recording; repeat: true; onTriggered: w.pollNow() }
+    Component.onCompleted: pollNow()
     Timer { interval: 1000; running: w.recording; repeat: true; onTriggered: w.now = Date.now() }
     Process {
         id: stat
