@@ -3,7 +3,7 @@
 Run: python3 -m unittest discover -s tests/py -v
 Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
 """
-import fcntl, hashlib, importlib.util, json, os, stat, subprocess, sys, tempfile, time, unittest
+import fcntl, hashlib, importlib.util, itertools, json, os, shutil, stat, subprocess, sys, tempfile, time, unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
@@ -17,6 +17,7 @@ def md5(data):
 def helper_module():
     """notes.py imported, for tests that need a hook inside a command."""
     spec = importlib.util.spec_from_file_location("notes_helper", HELPER)
+    assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -85,6 +86,15 @@ class NotesFolder(unittest.TestCase):
 
     def pending(self, pdir=None):
         return sorted(n for n in os.listdir(pdir or self.p) if n.endswith(".json"))
+
+    def records(self, pdir=None):
+        """The renames recorded in a pending folder (see "A rename" in notes.py)."""
+        pdir = pdir or self.p
+        return sorted(n for n in os.listdir(pdir) if n.endswith(".moved")) if os.path.isdir(pdir) else []
+
+    def title_by_key(self, prefix, fits):
+        """The first title <prefix><n> whose key fits(key)."""
+        return next(t for t in ("%s%d" % (prefix, i) for i in itertools.count()) if fits(md5(self.d + "/" + t)))
 
     def test_list_fields(self):
         self.put("A.md", "# Alpha\n- [ ] one\n- [x] two\n* [ ] three\n[ ] not an item\n")
@@ -572,7 +582,7 @@ class NotesFolder(unittest.TestCase):
             if len(calls) == 1:
                 with open(path, "w") as f:
                     f.write("theirs, just now")
-        mod._before_replace = sneak
+        setattr(mod, "_before_replace", sneak)
         r = mod._commit_key([self.p], key)
         self.assertTrue(r["ok"], r)
         self.assertEqual(len(calls), 2)
@@ -677,6 +687,25 @@ class NotesFolder(unittest.TestCase):
                          {"ok": True, "hash": md5("newest"), "conflict": None})
         self.assertEqual(self.get("A.md"), "newest")
 
+    def test_commit_never_writes_an_older_save_over_a_newer_one(self):
+        # a pending save older than one written already (sent on late after a rename, say) is kept as a conflict copy,
+        # as one from stdin is, so the note never goes back to it
+        self.put("A.md", "v0")
+        key = self.pend("A", "newer", md5("v0"), 3)
+        self.assertTrue(self.cli("commit", self.p, key)["ok"])
+        self.pend("A", "older", md5("v0"), 2)
+        r = self.cli("commit", self.p, key)
+        self.assertTrue(r["ok"], r)
+        self.assertIsNone(r["hash"])
+        self.assertEqual(self.get("A.md"), "newer")
+        self.assertEqual(self.get(r["conflict"] + ".md"), "older")
+        # the same text as the note's, or the save written last itself (a run killed before it removed the file)
+        self.pend("A", "newer", md5("v0"), 1)
+        self.pend("A", "newer", md5("v0"), 3)
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": None, "conflict": None})
+        self.assertEqual(len(self.files()), 2)
+        self.assertEqual(self.pending(), [])
+
     def test_commit_stdin_waits_for_the_key_lock(self):
         key = md5(self.d + "/A")
         os.makedirs(self.p)
@@ -684,6 +713,7 @@ class NotesFolder(unittest.TestCase):
         fcntl.flock(fd, fcntl.LOCK_EX)
         proc = subprocess.Popen([sys.executable, "-I", HELPER, "commit-stdin", self.p, key], stdout=subprocess.PIPE,
                                 stdin=subprocess.PIPE, text=True, env=dict(os.environ, HOME=self.home))
+        assert proc.stdin is not None
         try:
             proc.stdin.write(json.dumps(self.stdin_save("A", "a", None, 1)) + "\n")
             proc.stdin.close()
@@ -811,15 +841,48 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual((self.get("A.md"), self.get("B.md")), ("newer a", "v1"))
 
     def test_a_rename_that_never_moved_the_file_sends_nothing(self):
-        # killed after it recorded the rename but before the file moved: A.md is still there, and its saves go into it
+        # killed after it recorded the rename but before the file moved: A.md is still the file it was, and its saves
+        # go into it
         self.put("A.md", "v1")
         t = md5("pause 1")
+        self.rename("A", "B", pause=t)
+        os.rename(os.path.join(self.d, "B.md"), os.path.join(self.d, "A.md"))
         ka = self.pend("A", "v2", md5("v1"), 1, pause=t)
-        with open(os.path.join(self.p, ka + ".moved"), "w") as f:
-            json.dump({"pause": t, "folder": self.d, "from": "A", "to": "B", "created": False}, f)
         self.assertTrue(self.cli("commit", self.p, ka)["ok"])
         self.assertEqual(self.files(), ["A.md"])
         self.assertEqual(self.get("A.md"), "v2")
+
+    def test_a_new_note_under_the_old_name_keeps_its_own_text(self):
+        # settle never ran, and a new note took the old name: the saves the rename paused still go to the new name
+        self.put("A.md", "v1")
+        t = md5("pause 1")
+        self.rename("A", "B", pause=t)
+        ka = self.pend("A", "v2", md5("v1"), 1, pause=t)
+        self.assertEqual(self.cli("new", self.d, stdin={"title": "A"}), {"ok": True, "title": "A"})
+        self.put("A.md", "fresh")
+        self.assertTrue(self.cli("commit", self.p, ka)["ok"])
+        self.assertEqual(self.files(), ["A.md", "B.md"])
+        self.assertEqual((self.get("A.md"), self.get("B.md")), ("fresh", "v2"))
+        # the same after a rename that made the new name as a new note
+        t = md5("pause 2")
+        self.rename("C", "D", pause=t, create=True)
+        self.put("C.md", "fresh")
+        kc = self.pend("C", "typed", None, 2, pause=t)
+        self.assertTrue(self.cli("commit", self.p, kc)["ok"])
+        self.assertEqual(self.files(), ["A.md", "B.md", "C.md", "D.md"])
+        self.assertEqual((self.get("C.md"), self.get("D.md")), ("fresh", "typed"))
+
+    def test_create_onto_the_same_name_records_nothing(self):
+        # a name that cleans to the old one: the note is made under it, and as nothing moves, nothing is recorded
+        t = md5("pause 1")
+        self.assertEqual(self.rename("Scratch", ".Scratch", pause=t, create=True),
+                         {"ok": True, "title": "Scratch", "created": True})
+        self.assertEqual((self.files(), self.get("Scratch.md")), (["Scratch.md"], ""))
+        self.assertEqual(self.records(), [])
+        # a save the buffer recorded before it moved along builds on no note: the empty one is no conflict
+        ks = self.pend("Scratch", "typed", None, 1, pause=t)
+        self.assertEqual(self.cli("commit", self.p, ks), {"ok": True, "hash": md5("typed"), "conflict": None})
+        self.assertEqual((self.files(), self.get("Scratch.md")), (["Scratch.md"], "typed"))
 
     def test_rename_creates_a_note_never_written(self):
         # Scratch before anything was typed: the new name is a new, empty note; what was typed meanwhile goes into it
@@ -843,7 +906,7 @@ class NotesFolder(unittest.TestCase):
         # sent on, but not written yet: the buffer, paused until now, commits the new name next
         self.assertEqual([n.split(".")[0] for n in self.pending()], [kb])
         self.assertEqual(self.get("B.md"), "v1")
-        self.assertFalse([n for n in os.listdir(self.p) if n.endswith(".moved")])
+        self.assertEqual(self.records(), [])
         self.assertEqual(self.cli("commit", self.p, kb), {"ok": True, "hash": md5("v2"), "conflict": None})
         self.assertEqual(self.files(), ["B.md"])
         self.assertEqual(self.cli("settle", self.p, ka, stdin={"pause": "x"}), {"ok": False, "error": "bad-input"})
@@ -854,7 +917,7 @@ class NotesFolder(unittest.TestCase):
         self.put("A.md", "v1")
         t = md5("pause 1")
         ka = md5(self.d + "/A")
-        new = next(c for c in "BCDEFGHIJKLMNOPQRSTUVWXYZ" if md5(self.d + "/" + c) < ka)
+        new = self.title_by_key("B", lambda k: k < ka)
         self.rename("A", new, pause=t)
         self.pend("A", "v2", md5("v1"), 1, pause=t)
         self.pend(new, "v3", md5("v2"), 2)
@@ -862,6 +925,59 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual(self.files(), [new + ".md"])
         self.assertEqual(self.get(new + ".md"), "v3")
         self.assertEqual(self.pending(), [])
+
+    def test_commit_of_all_sends_on_before_it_writes_any_note(self):
+        # As above, and the new name has a record of its own, left by a SIGTERM in an older rename of a note by that
+        # name. What is sent on to it still goes in before its newer save, whichever key sorts first.
+        t0 = md5("pause 0")
+        for old, before in (("A", True), ("C", False)):
+            ko = md5(self.d + "/" + old)
+            new = self.title_by_key(old + "B", (lambda k: k < ko) if before else (lambda k: k > ko))
+            self.put(new + ".md", "older note")
+            self.rename(new, old + "X", pause=t0)
+            self.put(old + ".md", "v1")
+            t = md5("pause " + old)
+            self.assertEqual(self.rename(old, new, pause=t)["title"], new)
+            self.pend(old, old + "v2", md5("v1"), 1, pause=t)
+            self.pend(new, old + "v3", md5(old + "v2"), 2, pause=t)
+        self.assertEqual(self.cli("commit", self.p), {"ok": True, "failed": 0})
+        self.assertEqual(len(self.files()), 4, self.files())
+        for old in ("A", "C"):
+            new = [f for f in self.files() if f.startswith(old + "B")][0]
+            self.assertEqual((self.get(new), self.get(old + "X.md")), (old + "v3", "older note"))
+        self.assertEqual(self.pending(), [])
+
+    def test_a_save_sent_on_late_never_sets_the_note_back(self):
+        # settle failed and the buffer went on under the new name; the next start sends the paused save on: older
+        # than what the note holds, so it becomes a conflict copy
+        self.put("A.md", "v1")
+        t = md5("pause 1")
+        self.rename("A", "B", pause=t)
+        self.pend("A", "v2", md5("v1"), 1, pause=t)
+        kb = self.pend("B", "v3", md5("v1"), 2)
+        self.assertEqual(self.cli("commit", self.p, kb), {"ok": True, "hash": md5("v3"), "conflict": None})
+        self.assertEqual(self.cli("commit", self.p), {"ok": True, "failed": 0})
+        self.assertEqual(self.get("B.md"), "v3")
+        self.assertEqual([self.get(f) for f in self.files() if f.startswith("B (conflict ")], ["v2"])
+        self.assertFalse(os.path.exists(os.path.join(self.d, "A.md")))
+
+    def test_the_record_goes_to_every_pending_folder(self):
+        # a save in the runtime folder goes on even when the pending folder is gone at the next start
+        run = os.path.join(self.home, "run")
+        self.put("A.md", "v1")
+        t = md5("pause 1")
+        ka = md5(self.d + "/A")
+        self.rename("A", "B", pause=t, pdirs=[self.p, run])
+        self.assertEqual((self.records(), self.records(run)), ([ka + ".moved"], [ka + ".moved"]))
+        self.pend("A", "v2", md5("v1"), 1, pdir=run, pause=t)
+        shutil.rmtree(self.p)
+        self.assertEqual(self.cli("commit", self.p, run), {"ok": True, "failed": 0})
+        self.assertEqual((self.files(), self.get("B.md")), (["B.md"], "v2"))
+        # settle drops it from both
+        kb = md5(self.d + "/B")
+        self.rename("B", "C", pause=t, pdirs=[self.p, run])
+        self.assertEqual(self.cli("settle", self.p, run, kb, stdin={"pause": t}), {"ok": True})
+        self.assertEqual([n for n in self.records() + self.records(run) if n.startswith(kb)], [])
 
     def test_rename_waits_for_the_key_lock(self):
         # a commit of the note holds its lock: the rename waits, so that commit's write lands before the file moves
@@ -872,6 +988,7 @@ class NotesFolder(unittest.TestCase):
         fcntl.flock(fd, fcntl.LOCK_EX)
         proc = subprocess.Popen([sys.executable, "-I", HELPER, "rename", self.d, self.p], stdout=subprocess.PIPE,
                                 stdin=subprocess.PIPE, text=True, env=dict(os.environ, HOME=self.home))
+        assert proc.stdin is not None
         try:
             proc.stdin.write(json.dumps({"from": "A", "to": "B", "pause": md5("p")}) + "\n")
             proc.stdin.close()
@@ -888,12 +1005,13 @@ class NotesFolder(unittest.TestCase):
             self.skipTest("root ignores file modes")
         self.put("A.md", "v1")
         t = md5("pause 1")
+        run = os.path.join(self.home, "run")
         os.chmod(self.d, 0o500)
         try:
-            self.assertEqual(self.rename("A", "B", pause=t), {"ok": False, "error": "io"})
+            self.assertEqual(self.rename("A", "B", pause=t, pdirs=[self.p, run]), {"ok": False, "error": "io"})
         finally:
             os.chmod(self.d, 0o700)
-        self.assertFalse([n for n in os.listdir(self.p) if n.endswith(".moved")])
+        self.assertEqual((self.records(), self.records(run)), ([], []))
         # the buffer, unpaused, commits under the old name
         ka = self.pend("A", "v2", md5("v1"), 1, pause=t)
         self.cli("commit", self.p, ka)
