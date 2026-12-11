@@ -26,9 +26,11 @@ import "../../core"
 // frozen (the owner trashes the note): edits are refused and the buffer saves nothing of its own accord; flush() still
 // saves what was typed before, and runs already started finish.
 // paused (the owner renames the note): edits are taken, so keys typed right after a rename aren't lost, but the buffer
-// saves nothing of its own accord, and a new title or folder waits until the pause ends; flush() still saves. Once the
-// file has moved, moved() takes the buffer along in place: the text, what it builds on and `ready` stay, and the
-// watcher follows the new file. Text typed meanwhile is saved into the new file when the pause ends.
+// saves nothing of its own accord, and a new title or folder waits until the pause ends. flush() still writes the text
+// to a pending file, marked with pauseId, but nothing of the note is committed under its old title, even then: the file
+// may have moved already. notes.py sends those saves on to the new title (see "A rename" there). Once the file has
+// moved, moved() takes the buffer along in place: the text, what it builds on and `ready` stay, its saves go to the new
+// title, and the watcher follows the new file. Text typed meanwhile is saved into the new file when the pause ends.
 // existed: the open note was on disk while open (a read found it or a save wrote it); lost: it was, and a read found it
 // missing since (deleted or renamed elsewhere), until a save writes it again. A note never written is neither.
 // One helper run at a time per note; an old note's runs go on after a switch.
@@ -50,8 +52,9 @@ Item {
     property var launch: null
     // set by the owner while it trashes this note
     property bool frozen: false
-    // set by the owner while it renames this note
+    // set by the owner while it renames this note, with the id that marks the saves recorded meanwhile
     property bool paused: false
+    property string pauseId: ""
     readonly property string text: d.text
     readonly property bool dirty: d.dirty
     // the first read is done, the note can be edited and isn't frozen; the editor is read-only while false
@@ -72,7 +75,7 @@ Item {
         d.dirty = true;
         if (!buf.paused) saveTimer.restart();
     }
-    // saves now, and tries again at once whatever couldn't be saved
+    // saves now, and tries again at once whatever couldn't be saved (while paused, the note into a pending file only)
     function flush() {
         d.save(true);
     }
@@ -89,6 +92,16 @@ Item {
         const follow = buf.title === from && buf.folder.replace(/\/+$/, "") === f;
         const t = d.target(f, to);
         if (t && d.path !== "" && d.loaded && d.folder === f && d.title === from && t.path !== d.path) {
+            // what the buffer holds for the note goes to the new title, and is committed there once the pause ends
+            const e = d.saves[d.key];
+            if (e) {
+                delete d.saves[d.key];
+                e.key = t.key;
+                e.title = t.title;
+                if (created && e.base === null) e.base = Qt.md5("");
+                e.again = !e.big;
+                d.saves[t.key] = e;
+            }
             // reads of the old name are dropped; one of the new name follows
             d.gen++;
             d.title = t.title;
@@ -116,7 +129,10 @@ Item {
         }
         // a title or folder asked for meanwhile
         d.open();
-        if (d.path !== "" && d.dirty && !frozen) saveTimer.restart();
+        if (d.path === "") return;
+        if (d.dirty && !frozen) saveTimer.restart();
+        // what was held back meanwhile
+        d.step(d.key);
     }
     onFolderChanged: if (!paused) d.open()
     onTitleChanged: if (!paused) d.open()
@@ -308,10 +324,13 @@ Item {
             d.unsaved = n;
         }
 
-        // Writes e as a new pending file in dir, synchronously; false if that failed.
+        // Writes e as a new pending file in dir, synchronously; false if that failed. While paused the note's saves
+        // carry the pause, so notes.py sends them on if the file moved meanwhile.
         function stash(e, dir) {
             const name = dir + "/" + e.key + "." + d.nextSeq() + ".json";
-            const json = JSON.stringify({ folder: e.folder, title: e.title, text: e.text, base: e.base });
+            const save = { folder: e.folder, title: e.title, text: e.text, base: e.base };
+            if (buf.paused && buf.pauseId !== "" && e.key === d.key) save.pause = buf.pauseId;
+            const json = JSON.stringify(save);
             // pf.path is "" between writes, which clears what it holds, so setText() always writes
             pf.path = name;
             d.stashOk = false;
@@ -361,12 +380,14 @@ Item {
             c.next = 0;
         }
 
-        // starts the next helper run for a note unless one is running: the commit on open, a save, then a read
+        // starts the next helper run for a note unless one is running: the commit on open, a save, then a read. While
+        // paused, nothing of the open note is committed: under its old title it could bring back a file that moved.
         function step(key) {
             if (d.busy[key]) return;
             const open = key === d.key && d.path !== "";
+            const held = open && buf.paused;
             const e = d.saves[key];
-            if (open && d.wantOpen) {
+            if (open && d.wantOpen && !held) {
                 d.wantOpen = false;
                 const gen = d.gen;
                 d.commit(key, o => {
@@ -374,7 +395,7 @@ Item {
                     d.opened = o && !o.ok && typeof o.text === "string" ? o.text : null;
                     d.wantRead = true;
                 });
-            } else if (e && e.again) {
+            } else if (e && e.again && !held) {
                 e.again = false;
                 if (e.held) d.send(e);
                 else d.commit(key, null);
