@@ -1,10 +1,10 @@
-"""Tests for widgets/notes/notes.py, the local-folder commands.
+"""Tests for widgets/notes/notes.py: the local-folder commands, and the Anytype ones against a stub of its API.
 
 Run: python3 -m unittest discover -s tests/py -v
 Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
 """
-import contextlib, errno, fcntl, hashlib, importlib.util, io, itertools, json, os, shutil, stat, subprocess, sys, tempfile, \
-    time, unittest, unittest.mock
+import contextlib, errno, fcntl, hashlib, http.server, importlib.util, io, itertools, json, os, shutil, socket, stat, \
+    subprocess, sys, tempfile, threading, time, unittest, unittest.mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
@@ -1122,6 +1122,257 @@ class NotesFolder(unittest.TestCase):
         ka = self.pend("A", "planted", None, 1, pause="../x")
         self.cli("commit", self.p, ka)
         self.assertEqual(self.get("A.md"), "a")
+
+
+KEY = "k1-test-key-7f3a9c"          # distinctive, so a test can see that it never shows up in an answer
+
+
+class StubAnytype(http.server.BaseHTTPRequestHandler):
+    """Anytype's local API as a stub: records each request in server.seen and answers from server.answers, a dict
+    (method, path) -> (status, body dict, delay s, extra headers); anything else gets 404."""
+
+    def _serve(self):
+        srv = self.server
+        assert isinstance(srv, StubServer)
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        srv.seen.append({"method": self.command, "path": self.path, "headers": dict(self.headers.items()),
+                         "body": json.loads(raw) if raw else None})
+        status, body, delay, extra = srv.answers.get((self.command, self.path), (404, {}, 0, {}))
+        if delay:
+            time.sleep(delay)
+        data = json.dumps(body).encode()
+        try:
+            self.send_response(status)
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:              # the helper gave up waiting
+            pass
+
+    do_GET = do_POST = do_PATCH = do_DELETE = do_PUT = _serve
+
+    def log_message(self, format, *args):
+        pass
+
+
+class StubServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), StubAnytype)
+        self.seen: list = []
+        self.answers: dict = {}
+
+
+class Anytype(unittest.TestCase):
+    """The at-* commands against a stub of Anytype's local API (see the spec's Constraints for what the real one
+    returns)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.srv = StubServer()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.url = "http://127.0.0.1:%d" % self.srv.server_address[1]
+        self.set_key(KEY)
+
+    def set_key(self, token, raw=None):
+        """Writes the credential file as accounts.py cred-set does; token None removes it."""
+        d = os.path.join(self.home, ".config", "quickdock", "credentials")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        p = os.path.join(d, "anytype.json")
+        if token is None and raw is None:
+            if os.path.exists(p):
+                os.remove(p)
+            return
+        with open(p, "w") as f:
+            f.write(raw if raw is not None else json.dumps({"_kind": "token", "token": token}))
+        os.chmod(p, 0o600)
+
+    def answer(self, method, path, status=200, body=None, delay=0, headers=None):
+        self.srv.answers[(method, path)] = (status, body if body is not None else {}, delay, headers or {})
+
+    def cli(self, *args, stdin=None, env=None, url=None):
+        """Runs notes.py as the dock does, against the stub; also checks the key shows up nowhere in its output."""
+        data = None if stdin is None else json.dumps(stdin) + "\n"
+        e = dict(os.environ, HOME=self.home, QUICKDOCK_ANYTYPE_URL=url or self.url, QUICKDOCK_ANYTYPE_TIMEOUT="2")
+        e.update(env or {})
+        p = subprocess.run([sys.executable, "-I", HELPER, *args], capture_output=True, text=True, timeout=30,
+                           cwd=self.home, env=e, stdin=subprocess.DEVNULL if data is None else None, input=data)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn(KEY, p.stdout + p.stderr)
+        return json.loads(p.stdout)
+
+    def closed_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return "http://127.0.0.1:%d" % port
+
+    def test_status_states(self):
+        self.answer("GET", "/v1/spaces", 200, {"data": [], "pagination": {}})
+        self.assertEqual(self.cli("at-status"), {"ok": True, "state": "ok"})
+        self.assertEqual(self.cli("at-status", url=self.closed_port()), {"ok": True, "state": "not-running"})
+        self.answer("GET", "/v1/spaces", 401, {"object": "error", "status": 401, "code": "unauthorized"})
+        self.assertEqual(self.cli("at-status"), {"ok": True, "state": "bad-key"})
+        self.answer("GET", "/v1/spaces", 403, {"status": 403, "code": "v1_not_available_for_scoped_keys"})
+        self.assertEqual(self.cli("at-status"), {"ok": True, "state": "bad-key"})
+        n = len(self.srv.seen)
+        for token, raw in ((None, None), ("", None), ("   ", None), (None, "{not json"), (None, '{"_kind": "token"}'),
+                           (None, '["k1"]')):
+            self.set_key(token, raw)
+            self.assertEqual(self.cli("at-status"), {"ok": True, "state": "no-key"}, (token, raw))
+        self.assertEqual(len(self.srv.seen), n, "no key, no request")
+        # the other commands say so as an error
+        self.set_key(None)
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "no-key"})
+
+    def test_headers(self):
+        self.answer("GET", "/v1/spaces", 200, {"data": []})
+        self.cli("at-spaces")
+        h = {k.lower(): v for k, v in self.srv.seen[0]["headers"].items()}
+        self.assertEqual((h["anytype-version"], h["authorization"]), ("2025-11-08", "Bearer " + KEY))
+        # spaces around the stored key are not part of it
+        self.set_key("  %s \n" % KEY)
+        self.cli("at-spaces")
+        self.assertEqual(self.srv.seen[1]["headers"]["Authorization"], "Bearer " + KEY)
+
+    def test_spaces(self):
+        self.answer("GET", "/v1/spaces", 200, {"data": [{"id": "s1", "name": "Home", "object": "space"},
+                                                        {"id": "s2", "name": "", "icon": None},
+                                                        {"id": 5, "name": "bad"}, "junk"],
+                                               "pagination": {"total": 2, "offset": 0, "limit": 100,
+                                                              "has_more": False}})
+        self.assertEqual(self.cli("at-spaces"), {"ok": True, "spaces": [{"id": "s1", "name": "Home"},
+                                                                         {"id": "s2", "name": ""}]})
+        self.assertEqual(self.srv.seen[0]["method"], "GET")
+
+    def test_search_request_and_mapping(self):
+        self.answer("POST", "/v1/search?limit=20", 200, {"data": [
+            {"id": "o1", "space_id": "s1", "name": "Trip plan", "type": {"name": "Page", "key": "page"},
+             "snippet": "Day 1", "markdown": "never used"},
+            {"id": "o2", "space_id": "s2", "name": "", "type": None, "snippet": "Spike\na\n\n  b"},
+            {"id": "o3", "space_id": "s1", "name": "Old", "type": {"name": "Page"}, "snippet": "", "archived": True},
+            {"id": None, "space_id": "s1", "name": "no id"}, "junk"]})
+        r = self.cli("at-search", stdin={"query": "trip"})
+        self.assertEqual(r, {"ok": True, "results": [
+            {"id": "o1", "space": "s1", "name": "Trip plan", "type": "Page", "snippet": "Day 1"},
+            {"id": "o2", "space": "s2", "name": "", "type": "", "snippet": "Spike a b"}]})
+        req = self.srv.seen[0]
+        self.assertEqual((req["method"], req["path"]), ("POST", "/v1/search?limit=20"))
+        self.assertEqual(req["body"], {"query": "trip", "sort": {"property_key": "last_modified_date",
+                                                                 "direction": "desc"}})
+        h = {k.lower(): v for k, v in req["headers"].items()}
+        self.assertEqual((h["anytype-version"], h["authorization"], h["content-type"]),
+                         ("2025-11-08", "Bearer " + KEY, "application/json"))
+        for bad in ({}, {"query": 5}, {"query": None}):
+            self.assertEqual(self.cli("at-search", stdin=bad), {"ok": False, "error": "bad-input"}, bad)
+
+    def test_get_markdown(self):
+        # what Anytype 0.57.7 sends: no title in the Markdown, three spaces at the end of every line
+        md = "# Day 1   \n- [ ] a   \n  - [x] b   \n\n```   \ncode  x   \n```   \n"
+        self.answer("GET", "/v1/spaces/s1/objects/o1", 200, {"object": {"id": "o1", "name": "Trip plan",
+                                                                         "markdown": md}})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o1"}),
+                         {"ok": True, "name": "Trip plan",
+                          "markdown": "# Day 1\n- [ ] a\n  - [x] b\n\n```\ncode  x\n```\n"})
+        self.assertEqual(self.srv.seen[0]["method"], "GET")
+        # ids go into the path as one segment each, never as more of the path
+        self.cli("at-get", stdin={"space": "../x", "id": "a/b?c"})
+        self.assertEqual(self.srv.seen[-1]["path"], "/v1/spaces/..%2Fx/objects/a%2Fb%3Fc")
+        # an unknown object: 500, not 404
+        self.answer("GET", "/v1/spaces/s1/objects/nope", 500, {"code": "internal_server_error"})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "nope"}), {"ok": False, "error": "http-500"})
+        self.answer("GET", "/v1/spaces/s1/objects/o2", 200, {"object": {"id": "o2", "name": "x"}})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o2"}), {"ok": False, "error": "bad-answer"})
+        for bad in ({"space": "s1"}, {"space": "", "id": "o1"}, {"space": "s1", "id": 3}):
+            self.assertEqual(self.cli("at-get", stdin=bad), {"ok": False, "error": "bad-input"}, bad)
+
+    def test_create_page(self):
+        self.answer("POST", "/v1/spaces/s1/objects", 201, {"object": {"id": "o9", "name": "T", "markdown": ""}})
+        self.assertEqual(self.cli("at-create", stdin={"space": "s1", "name": "T", "body": "# x"}),
+                         {"ok": True, "id": "o9"})
+        req = self.srv.seen[0]
+        self.assertEqual((req["method"], req["path"]), ("POST", "/v1/spaces/s1/objects"))
+        self.assertEqual(req["body"], {"type_key": "page", "name": "T", "body": "# x"})
+        # Anytype shows the name as the title: a first line that repeats it as a heading goes
+        for body, sent in (("# T\n\n- [ ] a\n", "- [ ] a\n"), ("# T\n- [ ] a", "- [ ] a"), ("#   T  \nx", "x"),
+                           ("# T", ""), ("# T\n\n\n", ""), ("## T\nx", "## T\nx"), ("# T 2\nx", "# T 2\nx"),
+                           ("x\n# T\n", "x\n# T\n"), ("#T\nx", "#T\nx")):
+            self.cli("at-create", stdin={"space": "s1", "name": "T", "body": body})
+            self.assertEqual(self.srv.seen[-1]["body"]["body"], sent, body)
+        for bad in ({"space": "s1", "name": "T"}, {"space": "s1", "body": "x"}, {"name": "T", "body": "x"},
+                    {"space": "", "name": "T", "body": "x"}):
+            self.assertEqual(self.cli("at-create", stdin=bad), {"ok": False, "error": "bad-input"}, bad)
+
+    def test_rate_limit(self):
+        self.answer("POST", "/v1/spaces/s1/objects", 429, {"code": "rate_limit_exceeded"},
+                    headers={"Ratelimit-Limit": "1", "Ratelimit-Remaining": "0", "Ratelimit-Reset": "1"})
+        self.assertEqual(self.cli("at-create", stdin={"space": "s1", "name": "T", "body": "x"}),
+                         {"ok": False, "error": "rate-limit"})
+        self.assertEqual(len(self.srv.seen), 1, "no retry")
+
+    def test_errors(self):
+        self.answer("POST", "/v1/search?limit=20", 401, {"code": "unauthorized"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "bad-key"})
+        self.answer("POST", "/v1/search?limit=20", 403, {"code": "v1_not_available_for_scoped_keys"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "bad-key"})
+        self.answer("POST", "/v1/search?limit=20", 400, {"code": "bad_request"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "http-400"})
+        self.answer("POST", "/v1/search?limit=20", 200, {"no": "data"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "bad-answer"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}, url=self.closed_port()),
+                         {"ok": False, "error": "not-running"})
+        self.assertEqual(self.cli("at-bogus"), {"ok": False, "error": "bad-input"})
+
+    def test_timeout(self):
+        self.answer("GET", "/v1/spaces", 200, {"data": []}, delay=2)
+        t = time.monotonic()
+        self.assertEqual(self.cli("at-spaces", env={"QUICKDOCK_ANYTYPE_TIMEOUT": "1"}),
+                         {"ok": False, "error": "timeout"})
+        self.assertLess(time.monotonic() - t, 1.8)
+
+    def test_never_writes_existing(self):
+        self.answer("GET", "/v1/spaces", 200, {"data": [{"id": "s1", "name": "Home"}]})
+        self.answer("POST", "/v1/search?limit=20", 200, {"data": []})
+        self.answer("GET", "/v1/spaces/s1/objects/o1", 200, {"object": {"name": "A", "markdown": "a"}})
+        self.answer("POST", "/v1/spaces/s1/objects", 201, {"object": {"id": "o9"}})
+        self.cli("at-status")
+        self.cli("at-spaces")
+        self.cli("at-search", stdin={"query": "a"})
+        self.cli("at-get", stdin={"space": "s1", "id": "o1"})
+        self.cli("at-create", stdin={"space": "s1", "name": "A", "body": "a"})
+        self.assertEqual([(r["method"], r["path"]) for r in self.srv.seen],
+                         [("GET", "/v1/spaces"), ("GET", "/v1/spaces"), ("POST", "/v1/search?limit=20"),
+                          ("GET", "/v1/spaces/s1/objects/o1"), ("POST", "/v1/spaces/s1/objects")])
+
+    def test_key_stays_with_anytype(self):
+        # no proxy from the environment ever sees it: the closed port would make every request fail
+        self.answer("GET", "/v1/spaces", 200, {"data": []})
+        proxy = self.closed_port()
+        self.assertEqual(self.cli("at-status", env={"http_proxy": proxy, "HTTP_PROXY": proxy, "all_proxy": proxy,
+                                                    "no_proxy": "", "NO_PROXY": ""}),
+                         {"ok": True, "state": "ok"})
+        # a redirect is not followed, so the key never goes elsewhere
+        self.answer("POST", "/v1/search?limit=20", 302, {}, headers={"Location": self.url + "/elsewhere"})
+        self.assertEqual(self.cli("at-search", stdin={"query": "x"}), {"ok": False, "error": "http-302"})
+        self.assertNotIn("/elsewhere", [r["path"] for r in self.srv.seen])
+        # a key that can't be a header value is rejected before any request, and not shown
+        n = len(self.srv.seen)
+        self.set_key(KEY + "\r\nX-Evil: 1")
+        self.assertEqual(self.cli("at-status"), {"ok": True, "state": "bad-key"})
+        self.assertEqual(self.cli("at-spaces"), {"ok": False, "error": "bad-key"})
+        self.set_key(KEY + "é")
+        self.assertEqual(self.cli("at-status"), {"ok": True, "state": "bad-key"})
+        self.assertEqual(len(self.srv.seen), n)
 
 
 if __name__ == "__main__":
