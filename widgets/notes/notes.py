@@ -68,6 +68,23 @@ Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden
 count: a synced folder could hold a link to a private file. Paths must be absolute and may start with ~.
 stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "not-a-note" | "not-utf8" | "too-big"
 | "read-only" | "io"}.
+Anytype, through the local API of the running app (see the spec's Constraints for what it returns):
+  notes.py at-status                                  -> {"ok", "state": "ok" | "no-key" | "not-running" | "bad-key"}
+  notes.py at-spaces                                  -> {"ok", "spaces": [{"id", "name"}]}
+  notes.py at-search   stdin {"query"}                -> {"ok", "results": [{"id", "space", "name", "type", "snippet"}]}
+                                                         all spaces, newest change first, at most 20; no archived pages
+  notes.py at-get      stdin {"space", "id"}          -> {"ok", "name", "markdown"}   the spaces Anytype puts at the end
+                                                         of every line removed; the title isn't in the Markdown
+  notes.py at-create   stdin {"space", "name", "body"} -> {"ok", "id"}   a new page (type "page"); Anytype shows the
+                                                         name as its title, so a first line "# <name>" (and the blank
+                                                         lines after it) is left out of the body
+The key is the field "token" of ~/.config/quickdock/credentials/anytype.json, as scripts/accounts.py cred-set writes it.
+It goes only into the Authorization header of a request to the API's address: no proxy, no redirect, and never into
+output or an error. The helper only reads and creates; it never sends PATCH or DELETE. QUICKDOCK_ANYTYPE_URL and
+QUICKDOCK_ANYTYPE_TIMEOUT change the address and the 5 s timeout, for tests. Failure: {"ok": false, "error": "no-key" |
+"not-running" (nothing listens) | "bad-key" (401; or 403: a key without read and write on all spaces) | "rate-limit"
+(429: creates only) | "timeout" | "http-<code>" (an unknown object gets 500, not 404) | "bad-answer" | "io" |
+"bad-input"}.
 """
 import codecs, errno, fcntl, hashlib, io, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
 from typing import NoReturn, TypeGuard
@@ -892,7 +909,170 @@ def _sent(key):
     return seq, save
 
 
+AT_URL = "http://localhost:31009"
+AT_VERSION = "2025-11-08"
+AT_TIMEOUT = 5.0
+AT_LIMIT = 16 * 1024 * 1024       # the most of an answer the helper reads
+AT_KEY = re.compile(r"[\x21-\x7e]+")  # what a header can carry as is
+AT_SORT = {"property_key": "last_modified_date", "direction": "desc"}
+
+
+class AtError(Exception):
+    """An Anytype call failed; code is the error the command answers with."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def _at_key():
+    """The Anytype key from its credential file. AtError "no-key" without one, "bad-key" for one no header can carry
+    (checked here, so it never ends up in an exception message)."""
+    path = os.path.join(os.path.expanduser("~"), ".config", "quickdock", "credentials", "anytype.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            j = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        raise AtError("no-key") from None
+    key = j.get("token") if isinstance(j, dict) else None
+    if not isinstance(key, str) or not key.strip():
+        raise AtError("no-key")
+    key = key.strip()
+    if not AT_KEY.fullmatch(key):
+        raise AtError("bad-key")
+    return key
+
+
+def _net(e):
+    """The error code of a failed connection."""
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    return "not-running" if isinstance(e, ConnectionRefusedError) else "io"
+
+
+def _at(method, path, body=None):
+    """The JSON object Anytype's local API answers a request with; AtError if it fails. urllib is imported here, as
+    only these commands need it."""
+    import http.client, urllib.error, urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None                # a 3xx is an error: the key never goes to another address
+
+    key = _at_key()
+    try:
+        timeout = float(os.environ.get("QUICKDOCK_ANYTYPE_TIMEOUT") or AT_TIMEOUT)
+    except ValueError:
+        timeout = AT_TIMEOUT
+    headers = {"Anytype-Version": AT_VERSION, "Authorization": "Bearer " + key, "Accept": "application/json"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    # ProxyHandler({}): a proxy set in the environment never sees the key.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    try:
+        req = urllib.request.Request((os.environ.get("QUICKDOCK_ANYTYPE_URL") or AT_URL) + path, data=data,
+                                     headers=headers, method=method)
+        with opener.open(req, timeout=timeout) as r:
+            raw = r.read(AT_LIMIT + 1)
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise AtError("bad-key" if e.code in (401, 403) else "rate-limit" if e.code == 429 else "http-%d" % e.code) \
+            from None
+    except urllib.error.URLError as e:
+        raise AtError(_net(e.reason)) from None
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        raise AtError(_net(e)) from None
+    try:
+        j = json.loads(raw) if len(raw) <= AT_LIMIT else None
+    except (ValueError, RecursionError):
+        j = None
+    if not isinstance(j, dict):
+        raise AtError("bad-answer")
+    return j
+
+
+def _str(v):
+    return v if isinstance(v, str) else ""
+
+
+def _seg(*ids):
+    """Anytype ids as path segments: each escaped, so it can never be more of the path."""
+    from urllib.parse import quote
+    if any(not isinstance(i, str) or not i or i in (".", "..") or len(i) > 400 for i in ids):
+        fail("bad-input")
+    return [quote(i, safe="") for i in ids]
+
+
+def _list(j, key):
+    """The list j[key] of an answer, its objects only."""
+    v = j.get(key)
+    if not isinstance(v, list):
+        raise AtError("bad-answer")
+    return [o for o in v if isinstance(o, dict)]
+
+
+def cmd_at_status():
+    try:
+        _at("GET", "/v1/spaces")
+    except AtError as e:
+        if e.code not in ("no-key", "not-running", "bad-key"):
+            raise
+        out({"ok": True, "state": e.code})
+    out({"ok": True, "state": "ok"})
+
+
+def cmd_at_spaces():
+    out({"ok": True, "spaces": [{"id": s["id"], "name": _str(s.get("name"))}
+                                for s in _list(_at("GET", "/v1/spaces"), "data") if isinstance(s.get("id"), str)]})
+
+
+def cmd_at_search():
+    query, = _stdin("query")
+    res = []
+    for o in _list(_at("POST", "/v1/search?limit=20", {"query": query, "sort": AT_SORT}), "data"):
+        if o.get("archived") is True or not _str(o.get("id")) or not _str(o.get("space_id")):
+            continue
+        t = o.get("type")
+        res.append({"id": o["id"], "space": o["space_id"], "name": _str(o.get("name")),
+                    "type": _str(t.get("name")) if isinstance(t, dict) else "",
+                    "snippet": " ".join(_str(o.get("snippet")).split())[:SNIPPET]})
+    out({"ok": True, "results": res})
+
+
+def cmd_at_get():
+    j = _json()
+    space, oid = _seg(j.get("space"), j.get("id"))
+    o = _at("GET", "/v1/spaces/%s/objects/%s" % (space, oid)).get("object")
+    if not isinstance(o, dict) or not isinstance(o.get("markdown"), str):
+        raise AtError("bad-answer")
+    out({"ok": True, "name": _str(o.get("name")),
+         "markdown": "\n".join(line.rstrip(" ") for line in o["markdown"].split("\n"))})
+
+
+def cmd_at_create():
+    j = _json()
+    space, = _seg(j.get("space"))
+    name, body = j.get("name"), j.get("body")
+    if not isinstance(name, str) or not isinstance(body, str):
+        fail("bad-input")
+    lines = body.split("\n")
+    m = re.fullmatch(r"#[ \t]+(.*?)[ \t]*", lines[0])
+    if m and m.group(1) == name.strip():
+        lines.pop(0)
+        while lines and not lines[0].strip():
+            lines.pop(0)
+        body = "\n".join(lines)
+    o = _at("POST", "/v1/spaces/%s/objects" % space, {"type_key": "page", "name": name, "body": body}).get("object")
+    if not isinstance(o, dict) or not _str(o.get("id")):
+        raise AtError("bad-answer")
+    out({"ok": True, "id": o["id"]})
+
+
 COMMANDS = {"list": cmd_list, "search": cmd_search, "new": cmd_new, "trash": cmd_trash, "conflict": cmd_conflict}
+AT_COMMANDS = {"at-status": cmd_at_status, "at-spaces": cmd_at_spaces, "at-search": cmd_at_search,
+               "at-get": cmd_at_get, "at-create": cmd_at_create}
 
 
 def main(a):
@@ -913,8 +1093,12 @@ def main(a):
             cmd_read(_abspath(a[1]))
         elif len(a) == 2 and a[0] in COMMANDS:
             COMMANDS[a[0]](_folder(a[1]))
+        elif len(a) == 1 and a[0] in AT_COMMANDS:
+            AT_COMMANDS[a[0]]()
         else:
             fail("bad-input")
+    except AtError as e:
+        fail(e.code)
     except OSError:
         fail("io")
     except ValueError:                 # a name the file system can't encode
