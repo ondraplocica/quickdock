@@ -3,7 +3,8 @@
 Run: python3 -m unittest discover -s tests/py -v
 Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
 """
-import fcntl, hashlib, importlib.util, itertools, json, os, shutil, stat, subprocess, sys, tempfile, time, unittest
+import contextlib, errno, fcntl, hashlib, importlib.util, io, itertools, json, os, shutil, stat, subprocess, sys, tempfile, \
+    time, unittest, unittest.mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
@@ -83,6 +84,17 @@ class NotesFolder(unittest.TestCase):
         if create is not None:
             stdin["create"] = create
         return self.cli("rename", self.d, *(pdirs or [self.p]), stdin=stdin)
+
+    def inproc(self, fn, *args, stdin):
+        """Runs a command of an imported notes.py (helper_module) in this process, stdin a dict; returns its answer."""
+        buf, old = io.StringIO(), sys.stdin
+        sys.stdin = io.TextIOWrapper(io.BytesIO((json.dumps(stdin) + "\n").encode()))
+        try:
+            with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+                fn(*args)
+        finally:
+            sys.stdin = old
+        return json.loads(buf.getvalue())
 
     def pending(self, pdir=None):
         return sorted(n for n in os.listdir(pdir or self.p) if n.endswith(".json"))
@@ -298,6 +310,64 @@ class NotesFolder(unittest.TestCase):
         given = "a​b‌c‎d‏e﻿f‪g‮h⁦i⁩j k l \U0001F469‍\U0001F4BB"
         want = "a-b-c-d-e-f-g-h-i-j-k-l \U0001F469‍\U0001F4BB"
         self.assertEqual(self.cli("new", self.d, stdin={"title": given}), {"ok": True, "title": want})
+
+    def test_rename_skips_titles_the_buffers_hold(self):
+        # the other view is on Scratch, never written: the renamed note doesn't take its name
+        self.put("A.md", "alpha")
+        r = self.cli("rename", self.d, stdin={"from": "A", "to": "Scratch", "taken": ["Scratch", "A"]})
+        self.assertEqual(r, {"ok": True, "title": "Scratch 2", "created": False})
+        self.assertEqual((self.files(), self.get("Scratch 2.md")), (["Scratch 2.md"], "alpha"))
+        # its own title among them is still its own
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "Scratch 2", "to": "Scratch 2", "taken": ["Scratch 2"]}),
+                         {"ok": True, "title": "Scratch 2", "created": False})
+        # a note never written, renamed (create): the same
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "B", "to": "C", "create": True, "taken": ["C"]}),
+                         {"ok": True, "title": "C 2", "created": True})
+        for bad in ("C", [1], None):
+            self.assertEqual(self.cli("rename", self.d, stdin={"from": "C 2", "to": "D", "taken": bad}),
+                             {"ok": False, "error": "bad-input"}, bad)
+
+    def test_rename_never_replaces_a_file_made_after_the_pick(self):
+        # A commit of note B (another lock than A's) writes B.md between the pick of "B" and the move. The note goes to
+        # "B 2" and the record says so; B.md stays as the commit wrote it.
+        mod = helper_module()
+        self.put("A.md", "alpha")
+        t = md5("pause 1")
+        calls = []
+
+        def sneak(path):
+            calls.append(os.path.basename(path))
+            if len(calls) == 1:
+                with open(path, "w") as f:
+                    f.write("written just now")
+        setattr(mod, "_before_move", sneak)
+        r = self.inproc(mod.cmd_rename, self.d, [self.p], stdin={"from": "A", "to": "B", "pause": t})
+        self.assertEqual(r, {"ok": True, "title": "B 2", "created": False})
+        self.assertEqual(calls, ["B.md", "B 2.md"])
+        self.assertEqual(self.files(), ["B 2.md", "B.md"])
+        self.assertEqual((self.get("B.md"), self.get("B 2.md")), ("written just now", "alpha"))
+        ka = md5(self.d + "/A")
+        self.assertEqual(self.records(), [ka + ".moved"])
+        with open(os.path.join(self.p, ka + ".moved")) as f:
+            self.assertEqual(json.load(f)["to"], "B 2")
+        # the same for a note never written (create), which makes the new title as an empty note
+        calls.clear()
+        r = self.inproc(mod.cmd_rename, self.d, [self.p], stdin={"from": "N", "to": "M", "create": True})
+        self.assertEqual(r, {"ok": True, "title": "M 2", "created": True})
+        self.assertEqual((self.get("M.md"), self.get("M 2.md")), ("written just now", ""))
+
+    def test_rename_without_hard_links_still_moves(self):
+        # a file system that can't link (vfat): the note is renamed, after a check that the new title is free
+        mod = helper_module()
+        self.put("A.md", "alpha")
+        self.put("C.md", "gamma")
+        with unittest.mock.patch.object(mod.os, "link", side_effect=OSError(errno.EPERM, "Operation not permitted")):
+            r = self.inproc(mod.cmd_rename, self.d, [], stdin={"from": "A", "to": "B"})
+            self.assertEqual(r, {"ok": True, "title": "B", "created": False})
+            self.assertEqual((self.files(), self.get("B.md")), (["B.md", "C.md"], "alpha"))
+            r = self.inproc(mod.cmd_rename, self.d, [], stdin={"from": "B", "to": "C"})
+            self.assertEqual(r, {"ok": True, "title": "C 2", "created": False})
+        self.assertEqual((self.get("C.md"), self.get("C 2.md")), ("gamma", "alpha"))
 
     def test_rename_keeps_own_name(self):
         self.put("B.md", "b")
