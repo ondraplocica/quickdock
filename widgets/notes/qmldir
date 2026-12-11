@@ -1,2 +1,4 @@
 NoteBuffer 1.0 NoteBuffer.qml
 NoteEditor 1.0 NoteEditor.qml
+NotesStore 1.0 NotesStore.qml
+NotesPane 1.0 NotesPane.qml
