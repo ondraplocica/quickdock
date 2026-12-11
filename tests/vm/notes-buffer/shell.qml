@@ -33,6 +33,8 @@ ShellRoot {
         // destroys buffer i, as closing a view or rebuilding the bar does
         function drop(i: int): void { root.bufs[i].destroy(); }
         function open(i: int, title: string): void { root.bufs[i].title = title; }
+        // what the store does around a rename or trash of the note
+        function freeze(i: int, on: bool): void { root.bufs[i].frozen = on; }
         // a new buffer i (after drop) on another note
         function make(i: int, title: string): void { root.bufs[i] = root.make(title); }
         function text(i: int): string { return root.bufs[i].text; }
