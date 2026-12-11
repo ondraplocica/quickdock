@@ -17,11 +17,14 @@
 # Screenshots: the dot on the tile is found by comparing the bars (layer surfaces from `hyprctl layers`) before and
 # after; the dropdown by comparing the screen with it closed and open; the list in it is read with tesseract. The
 # title field is clicked with `hyprctl dispatch movecursor` and `sudo -n ydotool click`. Assumes monitors at scale 1.
-# Needs on the VM: wtype, ydotool (ydotoold running); on the desktop: python3 with Pillow, tesseract.
+# The Anytype cases use the VM's own Anytype (Anytype 0.57.7 from the AppImage in ~/anytype-app, signed in to a
+# throwaway local-only account with a page Spike, its key saved as the credential "anytype"): they quit it once and start
+# it again, add pages "Send me <n>" to it, and change nothing else there. The key stays in the VM and out of argv.
+# Needs on the VM: wtype, ydotool (ydotoold running), curl, wl-paste; on the desktop: python3 with Pillow, tesseract.
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
 #   OUT=<dir>       also save crops of the open dropdown and the window there (notes-dropdown.png,
-#                   notes-dropdown-search.png, notes-window.png)
+#                   notes-dropdown-search.png, notes-anytype.png, notes-anytype-settings.png, notes-window.png)
 set -uo pipefail
 VM=${VM:-vm}
 failed=0
@@ -36,6 +39,8 @@ tmp=$(mktemp -d)
 # would; dock: the PIDs of the dock from ~/quickdock, also of the one start() made after Quickshell's crash handler
 # started it again (no -p in its command line, the stub first in its PATH); stop: that dock, the safe way; start:
 # starts it (with the stub); up: waits until it answers.
+# Anytype: atstate prints what notes.py at-status says; atquit quits Anytype (SIGTERM to its main process, the one
+# without --type=); atstart starts it and puts its window back on workspace 1.
 pre='N=$HOME/.local/share/quickdock/notes OLD=$HOME/.local/share/quickdock/notes.md CFG=$HOME/quickdock/config/dock.json
     M=$HOME/.local/share/quickdock/notes-moved RO=$HOME/.local/share/quickdock/notes-ro
     PD=${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending ST=$HOME/.cache/quickdock-notes-dropdown
@@ -64,6 +69,13 @@ with open(sys.argv[1], \"r+\") as f:
     stop() { Q closeAll > /dev/null 2>&1; sleep 1.5; for p in $(dock); do kill $p; done; true; }
     start() { (cd ~; PATH="$ST:$PATH" setsid quickshell -p "$HOME/quickdock" > ~/dock.log 2>&1 < /dev/null &); }
     up() { W 150 eval "quickshell -p \$HOME/quickdock ipc show 2>/dev/null | grep -q \"target dock\""; }
+    atstate() { python3 -I "$HOME/quickdock/widgets/notes/notes.py" at-status < /dev/null |
+        python3 -c "import json, sys; print(json.load(sys.stdin).get(\"state\"))"; }
+    atquit() { for p in $(pgrep -x anytype); do tr "\0" " " < /proc/$p/cmdline | grep -q -- "--type=" || kill $p; done; }
+    atstart() {
+        (cd ~; setsid "$HOME/anytype-app/squashfs-root/AppRun" --ozone-platform=wayland --disable-gpu > ~/anytype.log 2>&1 < /dev/null &)
+        W 300 eval "hyprctl clients -j | grep -q anytype" &&
+            hyprctl dispatch movetoworkspacesilent "1,class:^(anytype)\$" > /dev/null; }
     '
 # rq <cmd> <args...>: runs one command on the VM after $pre, each argument quoted as it is
 rq() { "$VM" run "$pre $(printf '%q ' "$@")"; }
@@ -83,6 +95,9 @@ bak="" output="" late=""
 cleanup() {
     r "stop
         chmod -R u+rwx \"\$N\" \"\$RO\" 2>/dev/null
+        K=\$ST/home/.config/quickdock/credentials/anytype.json
+        [ -e \"\$K\" ] && cp -p \"\$K\" \"\$HOME/.config/quickdock/credentials/anytype.json\"
+        pgrep -x anytype > /dev/null || atstart
         rm -rf \"\$ST\"
         if [ '$bak' = none ]; then rm -f \"\$CFG\"; elif [ -n '$bak' ]; then mv -f '$bak' \"\$CFG\"; fi
         for o in $output $late; do hyprctl output remove \$o > /dev/null; done"
@@ -576,6 +591,293 @@ if [ "$out" = "Paused.md=(no file) Renamed.md=t0 t1 t2 conflicts=0" ] && [[ $err
 else
     fail "once settle gets through, the text lands in order" "[$out], error line: [$err]"
 fi
+r 'Q action notes "open Moved"' > /dev/null
+sleep 1.5
+
+# --- Anytype, against the VM's own Anytype (a throwaway local-only account with a page Spike, its key in the VM's
+# credential file). The key never leaves the VM and never reaches argv: atq reads it there into a shell variable
+# (accounts.py get), and atc gives curl the headers through a file descriptor; the settings case types it with
+# `wtype -` from stdin. The settings case moves the credential file aside first (to $ST/home, mode 0700), which the
+# clean-up puts back. atq also defines atpage <name>: "<space> <id>" of the Anytype page with that name.
+# setwin: "x y w h" of the settings window (sx sy sw sh: it has a fixed size, so the notes page's parts have fixed
+# places in it); badge <shot>: the Anytype badge in it, read; crumb <shot>: the breadcrumb at the top of Anytype's
+# window (on workspace 1, which the first monitor shows), the name of the page it shows; row <shot> <y>: the list's row
+# at that y (dropdown pixels), read.
+atq='k=$(python3 ~/quickdock/scripts/accounts.py get anytype 2>/dev/null)
+    atc() { curl -s -m 10 -H @<(printf "Authorization: Bearer %s\nAnytype-Version: 2025-11-08\n" "$k") "$@"; }
+    atpage() { atc -X POST -H "Content-Type: application/json" "http://localhost:31009/v1/search?limit=20" \
+        -d "$(python3 -c "import json, sys; print(json.dumps({\"query\": sys.argv[1]}))" "$1")" |
+        python3 -c "import json, sys
+for o in json.load(sys.stdin).get(\"data\") or []:
+    if o.get(\"name\") == sys.argv[1]:
+        print(o[\"space_id\"], o[\"id\"])
+        break" "$1"; }
+    CRED=$HOME/.config/quickdock/credentials/anytype.json KEPT=$ST/home/.config/quickdock/credentials/anytype.json'
+setwin() {
+    "$VM" run 'hyprctl clients -j' | python3 -c 'import json, sys
+for c in json.load(sys.stdin):
+    if c["title"] == "quickdock settings":
+        print(*c["at"], *c["size"])'
+}
+badge() {
+    img ocr "$1" "$((${sx:-0} + 600))" "$((${sy:-0} + 210))" 300 38 | tr 'A-Z' 'a-z'
+}
+row() {
+    local x y
+    read -r x y < <(at 12 "$2")
+    img ocr "$1" "$x" "$y" "$(scaled 180)" "$(scaled "$3")" | tr 'A-Z' 'a-z'
+}
+crumb() {
+    local x y w
+    read -r x y w _ < <("$VM" run 'hyprctl clients -j' | python3 -c 'import json, sys
+for c in json.load(sys.stdin):
+    if c["class"] == "anytype":
+        print(*c["at"], *c["size"])')
+    shot "$1"
+    img ocr "$1" "$((${x:-0} + 700))" "$((${y:-0} + 30))" "$((${w:-1700} - 1000))" 60 | tr 'A-Z' 'a-z'
+}
+atok=1
+if [ "$(r "$atq; atstate")" != ok ]; then
+    fail "Anytype in the VM" "notes.py at-status doesn't say ok: start Anytype there, signed in, with the key saved"
+    atok=0
+fi
+ws=$("$VM" run 'hyprctl activeworkspace -j' | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+
+# --- settings key: the notes widget's settings say No key without the credential, Key rejected for a wrong key and
+# Connected for the right one, which goes to the credential file (mode 0600); then the space for new pages is picked
+r 'Q closeAll' > /dev/null
+sleep 1.5
+if [ $atok = 1 ]; then
+    r "$atq"'; install -d -m 700 "$ST/home" && mkdir -p "$(dirname "$KEPT")" && cp -p "$CRED" "$KEPT" && rm "$CRED"' > /dev/null
+    r 'Q config notes' > /dev/null
+    sleep 4
+    park
+    sleep 0.5
+    read -r sx sy sw sh < <(setwin)
+    shot set0
+    t0=$(badge set0)
+    # the key field (a fixed place in the window). Keys go there only once the badge shows the card is there, and the
+    # real key only once the wrong one got there.
+    kx=$((${sx:-0} + 1000)) ky=$((${sy:-0} + 271))
+    t1="" t2=""
+    if [[ $t0 != *"no key"* ]]; then
+        fail "settings key" "no Anytype card, or a badge other than No key: [$t0]"
+        fail "settings: the space for new pages" "no Anytype card"
+    else
+        click "$kx" "$ky"
+        sleep 0.5
+        key -- "not-a-key"
+        key -k Return
+        sleep 3
+        park
+        sleep 0.5
+        shot set1
+        t1=$(badge set1)
+        if [[ $t1 == *rejected* ]]; then
+            click "$kx" "$ky"
+            sleep 0.5
+            r "$atq"'; k=$(HOME=$ST/home python3 ~/quickdock/scripts/accounts.py get anytype); printf %s "$k" | wtype -' > /dev/null
+            key -k Return
+            sleep 3
+            park
+            sleep 0.5
+            shot set2
+            t2=$(badge set2)
+        fi
+        same=$(r "$atq"'; python3 -c "import json, os, sys
+a, b = (json.load(open(p)).get(\"token\") for p in sys.argv[1:])
+print(\"same\" if a == b else \"differs\", oct(os.stat(sys.argv[1]).st_mode & 0o777))" "$CRED" "$KEPT"')
+        if [[ $t0 == *"no key"* && $t1 == *rejected* && $t2 == *connected* ]] && [ "$same" = "same 0o600" ]; then
+            pass "settings key"
+        else
+            fail "settings key" "badges: [$t0] [$t1] [$t2], credential: [$same]"
+        fi
+        read -r gx gy _ < <(img find set2 "$((sx + 590))" "$((sy + 300))" 720 80 Started)
+        space=$(r "$atq"'; python3 -I ~/quickdock/widgets/notes/notes.py at-spaces < /dev/null |
+            python3 -c "import json, sys; print(((json.load(sys.stdin).get(\"spaces\") or [{}])[0]).get(\"id\", \"\"))"')
+        [ -n "${gy:-}" ] && click "$gx" "$gy"
+        sleep 1.5
+        if [ -n "${OUT:-}" ]; then
+            mkdir -p "$OUT"
+            park
+            sleep 0.5
+            shot set4
+            img crop set4 "$((sx + 584))" "$((sy + 170))" 700 210 "$OUT/notes-anytype-settings.png"
+        fi
+        got=$(r 'python3 -c "import json, sys
+c = json.load(open(sys.argv[1]))
+print(((c.get(\"widgetConfig\") or {}).get(\"notes\") or {}).get(\"anytypeSpace\"))" "$CFG"')
+        if [ -n "$space" ] && [ "$got" = "$space" ]; then pass "settings: the space for new pages"
+        else fail "settings: the space for new pages" "anytypeSpace = [$got], the first space [$space]"; fi
+    fi
+    # the key is back in any case
+    r "$atq"'; [ -e "$KEPT" ] && cp -p "$KEPT" "$CRED"' > /dev/null
+    r 'hyprctl dispatch closewindow "title:^quickdock settings\$" > /dev/null' > /dev/null
+    sleep 1.5
+fi
+
+# --- search both: with a query the list ends in an ANYTYPE section with the matching pages, under the local notes
+r 'Q action notes "new Spike notes"' > /dev/null
+sleep 1
+r 'Q toggle notes' > /dev/null
+sleep 2
+r 'Q action notes "search Spike"' > /dev/null
+sleep 3
+park
+sleep 1
+shot at1
+# the rows: the local note (52 to 92), the section's header (94 to 120), the page (122 to 162)
+t="$(row at1 52 40) | $(row at1 94 26) | $(row at1 122 40)"
+# (tesseract reads the small header a letter off at times)
+if [ $atok = 1 ] && [ $geo = 1 ] && [[ $t =~ ^spike.?\ notes\ \|\ a.ytype\ \|\ spike ]]; then pass "search both"
+else fail "search both" "the rows read [$t]"; fi
+if [ -n "${OUT:-}" ] && [ $geo = 1 ]; then
+    mkdir -p "$OUT"
+    img crop at1 "$dx" "$dy" "$dw" "$dh" "$OUT/notes-anytype.png"
+fi
+
+# --- read-only: the Anytype row shows the page's Markdown in the editor, read-only, with its name as the title and the
+# buttons Open in Anytype and Copy all. Keys change nothing: not the page, not a note. Copy all copies the Markdown.
+read -r hx hy hw hh < <(echo "$(at 204 12) $(scaled 424) $(scaled 32)")
+if [ $atok = 1 ] && [[ $t =~ \|\ spike ]]; then
+    read -r ax ay < <(at 100 142)
+    click "$ax" "$ay"
+    sleep 2
+    park
+    sleep 0.5
+    shot at2
+    head=$(img ocr at2 "$hx" "$hy" "$hw" "$hh" | tr 'A-Z' 'a-z')
+    key -- "zzz"
+    r 'wtype -k Return' > /dev/null
+    sleep 2
+    out=$(r "$atq"'; read -r sp id < <(atpage Spike)
+        atc "http://localhost:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
+print(json.dumps(json.load(sys.stdin)[\"object\"][\"markdown\"].replace(\"   \\n\", \"\\n\")))"
+        echo "notes with zzz: $(grep -l zzz "$M"/*.md 2>/dev/null | wc -l), Spike notes: [$(N=$M show "Spike notes")]"')
+    # (what the editor shows: Copy all below copies it)
+    if [[ $head =~ ^spike\ open\ .n\ anytype\ copy\ all ]] &&
+        [ "$out" = "$(printf '"# Spike\\n- [ ] a\\n"\nnotes with zzz: 0, Spike notes: []')" ]; then
+        pass "read-only"
+    else
+        fail "read-only" "header [$head], page and notes: [$out]"
+    fi
+    read -r cx cy _ < <(img find at2 "$hx" "$hy" "$hw" "$hh" all)
+    [ -n "${cy:-}" ] && click "$cx" "$cy"
+    sleep 1
+    out=$(r 'wl-paste -n 2>&1')
+    if [ "$out" = "$(printf '# Spike\n- [ ] a')" ]; then pass "Copy all"; else fail "Copy all" "the clipboard holds [$out]"; fi
+    # Open in Anytype: Anytype goes from another page (Playground Page, opened with gio first) to Spike
+    r "$atq"'; read -r sp id < <(atpage "Playground Page")
+        gio open "anytype://object?objectId=$id&spaceId=$sp" > /dev/null 2>&1' > /dev/null
+    sleep 3
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    c0=$(crumb at5)
+    r "hyprctl dispatch workspace $ws > /dev/null; Q toggle notes" > /dev/null
+    sleep 2
+    park
+    sleep 0.5
+    shot at6
+    read -r ox2 oy2 _ < <(img find at6 "$hx" "$hy" "$hw" "$hh" Open)
+    [ -n "${oy2:-}" ] && click "$ox2" "$oy2"
+    sleep 3
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    c1=$(crumb at7)
+    if [[ $c0 == *playground* && $c1 == *spike* && $c1 != *playground* ]]; then pass "Open in Anytype"
+    else fail "Open in Anytype" "Anytype showed [$c0], then [$c1]"; fi
+    r "hyprctl dispatch workspace $ws > /dev/null" > /dev/null
+    sleep 1
+else
+    fail "read-only" "no ANYTYPE section to pick from"
+fi
+
+# --- picking the note the dropdown is on goes back to editing it
+r 'Q closeAll' > /dev/null
+sleep 1.5
+r 'Q toggle notes' > /dev/null
+sleep 2
+if [ $geo = 1 ]; then
+    read -r nx ny < <(at 100 72)
+    click "$nx" "$ny"
+    sleep 1
+    key -- "ok"
+fi
+out=$(r 'N=$M; waitfor "Spike notes" ok')
+if [ "$out" = ok ]; then pass "back to the note"; else fail "back to the note" "Spike notes holds [$out]"; fi
+
+# --- send: a note's Send to Anytype makes a page of it, with the note's title as the page's name and without the
+# first line that repeats it; the note stays. A new page takes up to 8 s to show in Anytype's search.
+nm="Send me $RANDOM"
+r "Q action notes \"new $nm\"" > /dev/null
+sleep 1.5
+key -- "# $nm"
+key -k Return
+key -- "- [ ] sent"
+out=$(r 'N=$M; waitfor "'"$nm"'" "# '"$nm"'\n- [ ] sent"')
+park
+sleep 0.5
+shot at3
+read -r sx2 sy2 _ < <(img find at3 "$hx" "$hy" "$hw" "$hh" Anytype)
+if [ $atok = 1 ] && [ -n "${sy2:-}" ] && [ "$out" = ok ]; then
+    click "$sx2" "$sy2"
+    out=$(r "$atq"'; for i in $(seq 40); do read -r sp id < <(atpage "'"$nm"'"); [ -n "$id" ] && break; sleep 0.5; done
+        [ -n "$id" ] && atc "http://localhost:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
+print(json.dumps(json.load(sys.stdin)[\"object\"][\"markdown\"].replace(\"   \\n\", \"\\n\")))"
+        N=$M; is "'"$nm"'" "# '"$nm"'\n- [ ] sent" && echo "note kept"')
+    if [ "$out" = "$(printf '"- [ ] sent\\n"\nnote kept')" ]; then pass "send"; else fail "send" "[$out]"; fi
+else
+    fail "send" "no Send to Anytype button, or the note isn't on disk: [$out]"
+fi
+
+# --- not running: Anytype quits; a search lists the local matches and one error row; the settings say Not running.
+# Anytype then starts again.
+if [ $atok = 1 ]; then
+    out=$(r "$atq"'; atquit; W 150 eval "[ \"\$(atstate)\" = not-running ]"; atstate')
+    r 'Q action notes "search x"' > /dev/null
+    sleep 0.5
+    r 'Q action notes "search Spike"' > /dev/null
+    sleep 3
+    park
+    sleep 0.5
+    shot at4
+    t="$(row at4 52 40) | $(row at4 94 26) | $(row at4 122 40)"
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    r 'Q config notes' > /dev/null
+    sleep 4
+    park
+    sleep 0.5
+    read -r sx sy sw sh < <(setwin)
+    shot set3
+    t3=$(badge set3)
+    r 'hyprctl dispatch closewindow "title:^quickdock settings\$" > /dev/null' > /dev/null
+    if [ "$out" = not-running ] && [[ $t =~ ^spike.?\ notes\ \|\ a.ytype\ \|\ anytype\ isn.?t\ running$ ]] &&
+        [[ $t3 == *"not running"* ]]; then
+        pass "not running"
+    else
+        fail "not running" "state [$out], the rows [$t], the badge [$t3]"
+    fi
+    out=$(r "$atq"'; atstart; W 900 eval "[ \"\$(atstate)\" = ok ]"; atstate')
+    [ "$out" = ok ] || fail "Anytype starts again" "at-status: [$out]"
+    r "hyprctl dispatch workspace $ws > /dev/null" > /dev/null
+    sleep 1
+fi
+# as before: no search, no space for new pages, none of these notes, the dropdown open on Moved
+r 'Q action notes search' > /dev/null
+r 'python3 -c "import json, sys
+c = json.load(open(sys.argv[1]))
+((c.get(\"widgetConfig\") or {}).get(\"notes\") or {}).pop(\"anytypeSpace\", None)
+s = json.dumps(c, indent=2) + \"\\n\"
+with open(sys.argv[1], \"r+\") as f:
+    f.truncate(0)
+    f.write(s)" "$CFG"' > /dev/null
+r "Q action notes \"trash Spike notes\"; Q action notes \"trash $nm\"" > /dev/null
+sleep 2
+r 'Q closeAll' > /dev/null
+sleep 1.5
+r 'Q toggle notes' > /dev/null
+sleep 2
 r 'Q action notes "open Moved"' > /dev/null
 sleep 1.5
 
