@@ -1,0 +1,198 @@
+"""Tests for widgets/notes/notes.py, the local-folder commands.
+
+Run: python3 -m unittest discover -s tests/py -v
+Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
+"""
+import json, os, stat, subprocess, sys, tempfile, unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
+
+
+class NotesFolder(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.d = os.path.join(self.home, "notes")
+        os.mkdir(self.d)
+
+    # `run` would shadow unittest.TestCase.run, hence `cli`.
+    def cli(self, *args, stdin=None):
+        """Runs notes.py with HOME = the temp dir; stdin: a dict (sent as one JSON line) or a raw string."""
+        data = None if stdin is None else stdin if isinstance(stdin, str) else json.dumps(stdin) + "\n"
+        p = subprocess.run([sys.executable, "-I", HELPER, *args], capture_output=True, text=True, timeout=30,
+                           cwd=self.home, env=dict(os.environ, HOME=self.home),
+                           stdin=subprocess.DEVNULL if data is None else None, input=data)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def put(self, rel, data, base=None):
+        p = os.path.join(base or self.d, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+        return p
+
+    def get(self, rel, base=None):
+        with open(os.path.join(base or self.d, rel), "rb") as f:
+            return f.read().decode()
+
+    def files(self, base=None):
+        return sorted(os.listdir(base or self.d))
+
+    def test_list_fields(self):
+        self.put("A.md", "# Alpha\n- [ ] one\n- [x] two\n* [ ] three\n[ ] not an item\n")
+        r = self.cli("list", self.d)
+        self.assertTrue(r["ok"])
+        n = r["notes"]
+        self.assertEqual([x["title"] for x in n], ["A"])
+        self.assertEqual(n[0]["open"], 2)
+        self.assertEqual(n[0]["snippet"], "Alpha")
+        self.assertIsInstance(n[0]["mtime"], int)
+        self.assertEqual(n[0]["mtime"], int(os.stat(os.path.join(self.d, "A.md")).st_mtime))
+        # the same list-item rule as checkboxOnLine in notes.js: -, *, +, 1. or 1), any indent
+        self.put("B.md", "  + [ ] a\n1. [ ] b\n12) [ ] c\n\t- [ ] d\n-[ ] no space\n- [x] done\n- [X] done\n")
+        by = {x["title"]: x for x in self.cli("list", self.d)["notes"]}
+        self.assertEqual(by["B"]["open"], 4)
+        self.assertEqual(by["B"]["snippet"], "+ [ ] a")
+
+    def test_list_ignores_hidden_subdirs_and_non_md(self):
+        self.put(".x.md", "hidden")
+        self.put("sub/B.md", "in a subfolder")
+        self.put("C.txt", "not markdown")
+        self.put(".trash/D.md", "trashed")
+        os.mkdir(os.path.join(self.d, "E.md"))
+        self.assertEqual(self.cli("list", self.d), {"ok": True, "notes": []})
+
+    def test_list_missing_folder(self):
+        new = os.path.join(self.d, "new")
+        self.assertEqual(self.cli("list", new), {"ok": True, "notes": []})
+        self.assertTrue(os.path.isdir(new))
+        self.assertEqual(stat.S_IMODE(os.stat(new).st_mode), 0o700)
+
+    def test_list_bad_utf8_and_big_file(self):
+        self.put("bad.md", b"\xff\xfe hi")
+        self.put("big.md", b"a" * (3 * 1024 * 1024))
+        r = self.cli("list", self.d)
+        self.assertTrue(r["ok"])
+        by = {x["title"]: x for x in r["notes"]}
+        self.assertEqual(sorted(by), ["bad", "big"])
+        self.assertEqual(by["bad"]["snippet"], "�� hi")
+        self.assertEqual(by["big"]["snippet"], "a" * 80)
+        s = self.cli("search", self.d, stdin={"query": "hi"})
+        self.assertEqual([x["title"] for x in s["notes"]], ["bad"])
+
+    def test_search_case_insensitive(self):
+        self.put("Shopping.md", "eggs\nMilk 2l")
+        self.put("Other.md", "nothing here")
+        r = self.cli("search", self.d, stdin={"query": "MILK"})
+        self.assertTrue(r["ok"])
+        self.assertEqual([x["title"] for x in r["notes"]], ["Shopping"])
+        self.assertIn("Milk", r["notes"][0]["snippet"])
+        self.assertLessEqual(len(r["notes"][0]["snippet"]), 80)
+        self.assertEqual(r["notes"][0]["open"], 0)
+
+    def test_search_matches_title(self):
+        self.put("Ideas.md", "")
+        self.put("Other.md", "x")
+        r = self.cli("search", self.d, stdin={"query": "idea"})
+        self.assertEqual([x["title"] for x in r["notes"]], ["Ideas"])
+
+    def test_new_sanitizes_and_uniques(self):
+        cases = [("a/b", "a-b"), (".env", "env"), ("", "Untitled"), ("x" * 300, "x" * 120), ("a/b", "a-b 2"),
+                 ("  . tab\there\x00\\x  ", "tab-here--x"),
+                 ("č" * 300, "č" * 100)]           # 120 characters, but at most 200 bytes
+        for given, want in cases:
+            self.assertEqual(self.cli("new", self.d, stdin={"title": given}), {"ok": True, "title": want}, given)
+            self.assertEqual(self.get(want + ".md"), "")
+        self.assertEqual(self.files(), sorted(w + ".md" for _, w in cases))
+        self.assertEqual(self.files(self.home), ["notes"])
+
+    def test_rename_uniques(self):
+        self.put("A.md", "alpha")
+        self.put("B.md", "beta")
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "A", "to": "B"}), {"ok": True, "title": "B 2"})
+        self.assertEqual(self.files(), ["B 2.md", "B.md"])
+        self.assertEqual(self.get("B 2.md"), "alpha")
+        self.assertEqual(self.get("B.md"), "beta")
+        # to its own name: nothing moves
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "B", "to": " B "}), {"ok": True, "title": "B"})
+        self.assertEqual(self.files(), ["B 2.md", "B.md"])
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "Z", "to": "Y"}), {"ok": False, "error": "missing"})
+
+    def test_trash_moves_into_dot_trash(self):
+        self.put("A.md", "gone soon")
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "A"}), {"ok": True})
+        self.assertEqual(self.files(), [".trash"])
+        t = os.path.join(self.d, ".trash")
+        [name] = self.files(t)
+        self.assertRegex(name, r"^A \d{4}-\d\d-\d\d \d{6}\.md$")
+        self.assertEqual(self.get(name, t), "gone soon")
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "A"}), {"ok": False, "error": "missing"})
+
+    def test_import_copies_once(self):
+        old = self.put("old.md", "hello", base=self.home)
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": True})
+        self.assertEqual(self.files(), ["Scratch.md"])
+        self.assertEqual(self.get("Scratch.md"), "hello")
+        self.assertEqual(self.get("old.md", self.home), "hello")
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": False})
+        self.assertEqual(self.files(), ["Scratch.md"])
+
+    def test_import_skips_blank_or_existing(self):
+        old = self.put("old.md", "  \n", base=self.home)
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": False})
+        self.assertEqual(self.files(), [])
+        self.put("old.md", "hello", base=self.home)
+        self.put("A.md", "a note")
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": False})
+        self.assertEqual(self.files(), ["A.md"])
+        missing = os.path.join(self.home, "nope.md")
+        self.assertEqual(self.cli("import", os.path.join(self.home, "n2"), missing), {"ok": True, "imported": False})
+
+    def test_conflict_copies_disk_version(self):
+        self.put("A.md", "theirs")
+        r = self.cli("conflict", self.d, stdin={"title": "A"})
+        self.assertTrue(r["ok"])
+        self.assertRegex(r["title"], r"^A \(conflict \d{4}-\d\d-\d\d \d{4}\)$")
+        self.assertEqual(self.get(r["title"] + ".md"), "theirs")
+        self.assertEqual(self.get("A.md"), "theirs")
+        self.assertEqual(self.cli("conflict", self.d, stdin={"title": "Z"}), {"ok": False, "error": "missing"})
+
+    def test_bad_input(self):
+        bad = {"ok": False, "error": "bad-input"}
+        self.assertEqual(self.cli("new", self.d, stdin="nope"), bad)
+        self.assertEqual(self.cli("new", self.d, stdin={"title": 5}), bad)
+        self.assertEqual(self.cli("new", self.d, stdin=""), bad)
+        self.assertEqual(self.cli("rename", self.d, stdin={"from": "A"}), bad)
+        self.assertEqual(self.cli("bogus", self.d), bad)
+        self.assertEqual(self.cli("list"), bad)
+        self.assertEqual(self.cli("list", "relative/dir"), bad)
+        self.assertEqual(self.files(), [])
+
+    def test_paths_stay_in_folder(self):
+        self.put("A.md", "alpha")
+        r = self.cli("rename", self.d, stdin={"from": "A", "to": "../../etc/x"})
+        self.assertTrue(r["ok"])
+        self.assertNotIn("/", r["title"])
+        self.assertEqual(self.files(), [r["title"] + ".md"])
+        self.assertEqual(self.get(r["title"] + ".md"), "alpha")
+        self.assertEqual(self.files(self.home), ["notes"])
+        # existing-note arguments are names, never paths
+        self.put("x.md", "outside", base=self.home)
+        for cmd, arg in (("trash", {"title": "../x"}), ("conflict", {"title": "../x"}),
+                         ("rename", {"from": "../x", "to": "y"}), ("trash", {"title": ".trash"})):
+            self.assertEqual(self.cli(cmd, self.d, stdin=arg), {"ok": False, "error": "bad-input"}, (cmd, arg))
+        self.assertEqual(self.files(self.home), ["notes", "x.md"])
+
+    def test_tilde_paths(self):
+        # widgetConfig paths may start with ~ (the old `file` default did)
+        self.put("old.md", "hello", base=self.home)
+        self.assertEqual(self.cli("import", "~/n2", "~/old.md"), {"ok": True, "imported": True})
+        self.assertEqual(self.get("Scratch.md", os.path.join(self.home, "n2")), "hello")
+        self.assertEqual([x["title"] for x in self.cli("list", "~/n2")["notes"]], ["Scratch"])
+
+
+if __name__ == "__main__":
+    unittest.main()
