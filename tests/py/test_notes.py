@@ -3,10 +3,20 @@
 Run: python3 -m unittest discover -s tests/py -v
 Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
 """
-import json, os, stat, subprocess, sys, tempfile, time, unittest
+import fcntl, hashlib, json, os, stat, subprocess, sys, tempfile, time, unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
+
+
+def md5(data):
+    """md5 hex of a str's UTF-8 bytes, or of bytes: the hash notes.py read and commit use."""
+    return hashlib.md5(data if isinstance(data, bytes) else data.encode()).hexdigest()
+
+
+def seq(n):
+    """A pending file's seq: 13-digit milliseconds, then a 6-digit counter."""
+    return "%013d-%06d" % (1765000000000 + n, n)
 
 
 class NotesFolder(unittest.TestCase):
@@ -16,6 +26,7 @@ class NotesFolder(unittest.TestCase):
         self.home = tmp.name
         self.d = os.path.join(self.home, "notes")
         os.mkdir(self.d)
+        self.p = os.path.join(self.home, "pending")
 
     # `run` would shadow unittest.TestCase.run, hence `cli`.
     def cli(self, *args, stdin=None):
@@ -40,6 +51,18 @@ class NotesFolder(unittest.TestCase):
 
     def files(self, base=None):
         return sorted(os.listdir(base or self.d))
+
+    def pend(self, title, text, base, n, folder=None):
+        """Writes a pending save as NoteBuffer does; returns its key."""
+        folder = folder or self.d
+        key = md5(folder + "/" + title)
+        os.makedirs(self.p, exist_ok=True)
+        with open(os.path.join(self.p, "%s.%s.json" % (key, seq(n))), "w") as f:
+            json.dump({"folder": folder, "title": title, "text": text, "base": base}, f)
+        return key
+
+    def pending(self):
+        return sorted(n for n in os.listdir(self.p) if n.endswith(".json"))
 
     def test_list_fields(self):
         self.put("A.md", "# Alpha\n- [ ] one\n- [x] two\n* [ ] three\n[ ] not an item\n")
@@ -292,6 +315,190 @@ class NotesFolder(unittest.TestCase):
         c = self.cli("conflict", self.d, stdin={"title": "Scratch"})["title"]
         with open(os.path.join(self.d, c + ".md"), "rb") as f:
             self.assertEqual(f.read(), data)
+
+
+    # read and commit: NoteBuffer reads and writes the open note only through these
+
+    def test_read_text_and_hash(self):
+        self.put("A.md", "héllo 🐎\n")
+        self.assertEqual(self.cli("read", self.d, stdin={"title": "A"}),
+                         {"ok": True, "text": "héllo 🐎\n", "hash": md5("héllo 🐎\n")})
+        self.put("E.md", "")
+        self.assertEqual(self.cli("read", self.d, stdin={"title": "E"}), {"ok": True, "text": "", "hash": md5("")})
+
+    def test_read_refuses_what_is_not_a_note(self):
+        os.symlink(self.put("secret.txt", "SECRET", base=self.home), os.path.join(self.d, "L.md"))
+        os.symlink(os.path.join(self.home, "nowhere"), os.path.join(self.d, "D.md"))
+        os.mkdir(os.path.join(self.d, "Dir.md"))
+        os.mkfifo(os.path.join(self.d, "F.md"))          # must not hang
+        self.put("bad.md", b"\xff\xfe hi")
+        for title, err in (("L", "not-a-note"), ("D", "not-a-note"), ("Dir", "not-a-note"), ("F", "not-a-note"),
+                           ("bad", "not-utf8"), ("Z", "missing")):
+            self.assertEqual(self.cli("read", self.d, stdin={"title": title}), {"ok": False, "error": err}, title)
+        # a read never creates the folder
+        gone = os.path.join(self.home, "gone")
+        self.assertEqual(self.cli("read", gone, stdin={"title": "A"}), {"ok": False, "error": "missing"})
+        self.assertFalse(os.path.exists(gone))
+
+    def test_read_bad_input(self):
+        self.put("x.md", "outside", base=self.home)
+        bad = {"ok": False, "error": "bad-input"}
+        for arg in ({"title": "../x"}, {"title": ""}, {"title": ".h"}, {"title": "a/b"}, {"title": 5}, {}):
+            self.assertEqual(self.cli("read", self.d, stdin=arg), bad, arg)
+        self.assertEqual(self.cli("read", "relative", stdin={"title": "A"}), bad)
+
+    def test_commit_writes_and_removes_the_pending_file(self):
+        key = self.pend("A", "hello ž", None, 1)
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5("hello ž"), "conflict": None})
+        self.assertEqual(self.get("A.md"), "hello ž")
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.d, "A.md")).st_mode), 0o600)
+        self.assertEqual(self.files(), ["A.md"])                # no temp file left
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": None, "conflict": None})
+
+    def test_commit_creates_pendingdir_private(self):
+        self.assertEqual(self.cli("commit", self.p), {"ok": True, "failed": 0})
+        self.assertEqual(stat.S_IMODE(os.stat(self.p).st_mode), 0o700)
+
+    def test_commit_two_saves_in_order_without_false_conflict(self):
+        self.put("A.md", "v0")
+        self.pend("A", "v2", md5("v1"), 2)                      # written first: seq decides the order
+        key = self.pend("A", "v1", md5("v0"), 1)
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5("v2"), "conflict": None})
+        self.assertEqual(self.get("A.md"), "v2")
+        self.assertEqual(self.files(), ["A.md"])
+        self.assertEqual(self.pending(), [])
+
+    def test_commit_keeps_their_version_when_base_differs(self):
+        self.put("A.md", "theirs")
+        key = self.pend("A", "mine", md5("what the buffer read"), 1)
+        r = self.cli("commit", self.p, key)
+        self.assertTrue(r["ok"])
+        self.assertRegex(r["conflict"], r"^A \(conflict \d{4}-\d\d-\d\d \d{4}\)$")
+        self.assertEqual(r["hash"], md5("mine"))
+        self.assertEqual(self.get("A.md"), "mine")
+        self.assertEqual(self.get(r["conflict"] + ".md"), "theirs")
+        # a version that isn't UTF-8 is kept byte for byte
+        self.put("B.md", b"\xff theirs")
+        c = self.cli("commit", self.p, self.pend("B", "mine", md5("x"), 2))["conflict"]
+        with open(os.path.join(self.d, c + ".md"), "rb") as f:
+            self.assertEqual(f.read(), b"\xff theirs")
+
+    def test_commit_skips_text_already_on_disk(self):
+        p = self.put("A.md", "same")
+        ino = os.stat(p).st_ino
+        key = self.pend("A", "same", md5("something else"), 1)
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5("same"), "conflict": None})
+        self.assertEqual(os.stat(p).st_ino, ino)
+        self.assertEqual(self.files(), ["A.md"])
+        self.assertEqual(self.pending(), [])
+
+    def test_commit_after_a_crash_between_replace_and_delete(self):
+        # a run replaced A.md with v1, then died before deleting that pending file
+        self.put("A.md", "v1")
+        self.pend("A", "v1", md5("v0"), 1)
+        key = self.pend("A", "v2", md5("v1"), 2)
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5("v2"), "conflict": None})
+        self.assertEqual(self.get("A.md"), "v2")
+        self.assertEqual(self.files(), ["A.md"])
+
+    def test_commit_never_writes_through_a_link(self):
+        os.symlink(self.put("decoy.txt", "DECOY", base=self.home), os.path.join(self.d, "L.md"))
+        os.symlink(os.path.join(self.home, "planted.txt"), os.path.join(self.d, "D.md"))
+        kl = self.pend("L", "mine", None, 1)
+        self.pend("L", "mine 2", md5("mine"), 2)
+        kd = self.pend("D", "mine", None, 3)
+        for key in (kl, kd):
+            self.assertEqual(self.cli("commit", self.p, key), {"ok": False, "error": "not-a-note"})
+        self.assertEqual(self.get("decoy.txt", self.home), "DECOY")
+        self.assertFalse(os.path.lexists(os.path.join(self.home, "planted.txt")))
+        self.assertTrue(os.path.islink(os.path.join(self.d, "L.md")))
+        self.assertEqual(len(self.pending()), 3)
+        # once L.md is a note again both saves go in, and the note found there is kept as a conflict copy
+        os.unlink(os.path.join(self.d, "L.md"))
+        self.put("L.md", "a new L")
+        r = self.cli("commit", self.p, kl)
+        self.assertEqual(self.get("L.md"), "mine 2")
+        self.assertEqual(self.get(r["conflict"] + ".md"), "a new L")
+
+    def test_commit_io_keeps_the_pending_file(self):
+        if os.geteuid() == 0:
+            self.skipTest("root ignores file modes")
+        self.put("A.md", "v0")
+        key = self.pend("A", "v1", md5("v0"), 1)
+        os.chmod(self.d, 0o500)
+        try:
+            self.assertEqual(self.cli("commit", self.p, key), {"ok": False, "error": "io"})
+            self.assertEqual(len(self.pending()), 1)
+        finally:
+            os.chmod(self.d, 0o700)
+        self.assertEqual(self.get("A.md"), "v0")
+        self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5("v1"), "conflict": None})
+        self.assertEqual(self.get("A.md"), "v1")
+        self.assertEqual(self.files(), ["A.md"])
+
+    def test_commit_all_keys(self):
+        os.symlink(self.put("decoy.txt", "DECOY", base=self.home), os.path.join(self.d, "L.md"))
+        self.pend("A", "a", None, 1)
+        self.pend("B", "b", None, 2)
+        self.pend("L", "l", None, 3)
+        self.assertEqual(self.cli("commit", self.p), {"ok": True, "failed": 1})
+        self.assertEqual((self.get("A.md"), self.get("B.md")), ("a", "b"))
+        self.assertEqual(len(self.pending()), 1)
+
+    def test_commit_keeps_the_mode_and_creates_the_folder(self):
+        p = self.put("A.md", "v0")
+        os.chmod(p, 0o644)
+        self.cli("commit", self.p, self.pend("A", "v1", md5("v0"), 1))
+        self.assertEqual(stat.S_IMODE(os.stat(p).st_mode), 0o644)
+        gone = os.path.join(self.home, "gone")
+        self.assertTrue(self.cli("commit", self.p, self.pend("N", "n", None, 2, folder=gone))["ok"])
+        self.assertEqual(self.get("N.md", gone), "n")
+        self.assertEqual(stat.S_IMODE(os.stat(gone).st_mode), 0o700)
+
+    def test_commit_waits_for_the_key_lock(self):
+        key = self.pend("A", "a", None, 1)
+        fd = os.open(os.path.join(self.p, key + ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        proc = subprocess.Popen([sys.executable, "-I", HELPER, "commit", self.p, key], stdout=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, text=True, env=dict(os.environ, HOME=self.home))
+        try:
+            time.sleep(0.5)
+            self.assertFalse(os.path.exists(os.path.join(self.d, "A.md")))
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(json.loads(out), {"ok": True, "hash": md5("a"), "conflict": None})
+        self.assertEqual(self.get("A.md"), "a")
+
+    def test_commit_sets_bad_pending_files_aside(self):
+        # a pending file that isn't JSON, or whose fields don't match its name, is never written anywhere
+        self.put("x.md", "outside", base=self.home)
+        os.makedirs(self.p)
+        ka = md5(self.d + "/A")
+        kx = md5(self.d + "/../x")
+        for key, n, body in ((kx, 1, {"folder": self.d, "title": "../x", "text": "planted", "base": None}),
+                             (ka, 2, "{not json"),
+                             (ka, 3, {"folder": self.d, "title": "B", "text": "wrong key", "base": None}),
+                             (ka, 4, {"folder": "relative", "title": "A", "text": "x", "base": None}),
+                             (ka, 5, {"folder": self.d, "title": "A", "text": 5, "base": None})):
+            with open(os.path.join(self.p, "%s.%s.json" % (key, seq(n))), "w") as f:
+                f.write(body if isinstance(body, str) else json.dumps(body))
+        self.pend("A", "a", None, 6)
+        self.assertEqual(self.cli("commit", self.p, kx), {"ok": True, "hash": None, "conflict": None})
+        self.assertEqual(self.cli("commit", self.p, ka), {"ok": True, "hash": md5("a"), "conflict": None})
+        self.assertEqual(self.get("x.md", self.home), "outside")
+        self.assertEqual(self.files(), ["A.md"])
+        self.assertEqual(self.pending(), [])
+        self.assertEqual(len([n for n in os.listdir(self.p) if n.endswith(".bad")]), 5)
+
+    def test_commit_bad_input(self):
+        bad = {"ok": False, "error": "bad-input"}
+        self.assertEqual(self.cli("commit", "relative"), bad)
+        self.assertEqual(self.cli("commit", self.p, "nothex"), bad)
+        self.assertEqual(self.cli("commit", self.p, "../" + "a" * 29), bad)
+        self.assertEqual(self.cli("commit", self.p, "a" * 32, "extra"), bad)
 
 
 if __name__ == "__main__":

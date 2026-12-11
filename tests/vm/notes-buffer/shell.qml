@@ -4,15 +4,21 @@ import Quickshell.Io
 import "widgets/notes"
 
 // Test scene for NoteBuffer (test VM only): two buffers on <NB_DIR>/T.md, driven over ipc by tests/vm/notes-buffer.sh.
-// Run: NB_DIR=<folder> quickshell -p <repo>/tests/vm/notes-buffer
+// Run: NB_DIR=<notes folder> NB_PENDING=<pending folder> quickshell -p <repo>/tests/vm/notes-buffer
 // `core` and `widgets/notes` here are symlinks into the repo, laid out like the repo so that NoteBuffer's own import of
 // ../../core and its path to notes.py resolve: Quickshell does not load imports from outside the shell's folder.
 ShellRoot {
     id: root
     property var bufs: []
+    // what the dock's Dock.launch does, minus the systemd scope
+    function detach(cmd) { Quickshell.execDetached(cmd); }
     Item { id: holder }
     Component { id: bufComp; NoteBuffer {} }
-    Component.onCompleted: bufs = [0, 1].map(() => bufComp.createObject(holder, { folder: Quickshell.env("NB_DIR"), title: "T" }))
+    function make(title) {
+        return bufComp.createObject(holder, {
+            folder: Quickshell.env("NB_DIR"), title: title, pendingDir: Quickshell.env("NB_PENDING"), launch: root.detach });
+    }
+    Component.onCompleted: bufs = [make("T"), make("T")]
 
     IpcHandler {
         target: "nb"
@@ -21,8 +27,12 @@ ShellRoot {
         // destroys buffer i, as closing a view or rebuilding the bar does
         function drop(i: int): void { root.bufs[i].destroy(); }
         function open(i: int, title: string): void { root.bufs[i].title = title; }
+        // a new buffer i (after drop) on another note
+        function make(i: int, title: string): void { root.bufs[i] = root.make(title); }
         function text(i: int): string { return root.bufs[i].text; }
         function dirty(i: int): bool { return root.bufs[i].dirty; }
+        function ready(i: int): bool { return root.bufs[i].ready; }
         function error(i: int): string { return root.bufs[i].error; }
+        function md5(t: string): string { return Qt.md5(t); }
     }
 }
