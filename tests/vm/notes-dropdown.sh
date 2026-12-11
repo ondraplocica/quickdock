@@ -832,18 +832,16 @@ else
     fail "a window's waiting request goes with the window" "[$out], settle runs before: ${runs:-0}, window: [${wh4:-none}]"
 fi
 
-# --- a bar rebuild while the window is open, right after typing: the widget list loses the widget beside notes, then
-# gets it back. The text is on disk and the log stays clean. Whether the window outlives the rebuild depends on the
-# order Qt destroys and makes the bars' widgets (the core goes with the last one); if it does, it still works.
+# --- a bar rebuild while the window is open, right after typing: the widget list gets a clock beside notes, then
+# loses it again. The text is on disk, the log stays clean, and the window outlives the rebuild (the core is destroyed
+# only a second after its last Widget, unless a new one takes it) and still takes keys.
 r 'Q action notes popout' > /dev/null
 sleep 3
 r 'cp "$CFG" "$ST/dock.json"' > /dev/null
 r 'wtype " rebuilt"; python3 -c "import json, sys
 c = json.load(open(sys.argv[1]))
 w = c[\"widgets\"]
-i = w.index(\"notes\")
-near = [x for x in w[i + 1:i + 2] + w[max(i - 1, 0):i] + w if x not in (\"notes\", \"|\") and not x.startswith(\"@\")]
-w.remove(near[0])
+w.insert(w.index(\"notes\") + 1, \"clock\")
 s = json.dumps(c, indent=2) + \"\\n\"
 with open(sys.argv[1], \"r+\") as f:
     f.truncate(0)
@@ -861,7 +859,7 @@ fi
 after=$(r 'N=$M; W 30 is Fresh "'"$want"'"; show Fresh')
 r 'cat "$ST/dock.json" > "$CFG"; rm "$ST/dock.json"' > /dev/null
 sleep 5
-if [ "$out" = "Fresh.md=fresh stays rebuilt conflicts=0" ] && [ "$after" = "$want" ]; then
+if [ "$out" = "Fresh.md=fresh stays rebuilt conflicts=0" ] && [ "$after" = "$want" ] && [ "$how" = kept ]; then
     pass "a bar rebuild with the window open saves (window $how)"
 else
     fail "a bar rebuild with the window open saves" "[$out], then [$after], window: [${wh5:-none}]"
