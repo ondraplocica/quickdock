@@ -23,6 +23,9 @@ quickshell ipc -p . call dock config bar   # while the dock runs
 scripts/open-builder.sh bar                # standalone window, works even if the line above does not
 ```
 
+A key can open any widget's dropdown: `quickshell ipc -p <dock> call dock toggle <id>` runs its `toggle()`. A key for
+quick notes is `quickshell ipc -p <dock> call dock toggle notes`.
+
 Hot reload is **off** on purpose (a reload while a dropdown is open can crash Hyprland), so restart the dock to see
 changes: `systemctl --user restart quickdock`, or stop it and run `quickshell -p .` in a terminal, which also prints
 errors and `console.log` output. Close open dropdowns first.

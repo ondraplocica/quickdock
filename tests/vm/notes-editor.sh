@@ -92,6 +92,9 @@ fi
 # the bars and their widgets render slowly on the VM
 sleep 5
 r 'Q action notes "open Test"; sleep 1; Q toggle notes; sleep 3' > /dev/null
+# A search no note matches empties the note list beside the editor: the list is read again every 60 s while the
+# dropdown is open, and a note's first words changing there between two screenshots would move the place to click.
+r 'Q action notes "search no note holds this"' > /dev/null
 
 key -- "- [ ] milk"
 key -k Return
@@ -254,7 +257,9 @@ else
         click $((bx + 80)) "$by"
         sleep 1.5
         expect "a click on the words leaves it" Test '- [ ] milk and more\n\n\n\nend'
-        click $((bx + 450)) "$by"
+        # past the line's end (about 130 px from the box) but inside the editor, which is about 380 px wide beside the
+        # dropdown's note list: a click outside the dropdown would close it
+        click $((bx + 250)) "$by"
         sleep 1.5
         expect "a click right of the line leaves it" Test '- [ ] milk and more\n\n\n\nend'
         click "$bx" "$by" double

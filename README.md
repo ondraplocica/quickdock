@@ -130,7 +130,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `notifications` | Bell with **This PC / Phone** tabs, unread badge, repeats from KDE Connect collapsed | KDE Connect for the Phone tab |
 | `dnd` | Do Not Disturb toggle | DankMaterialShell |
 | `clipboard` | Clipboard history, search, click to copy | `cliphist`, `wl-clipboard` |
-| `notes` | Autosaving scratchpad (`~/.local/share/quickdock/notes.md`) | |
+| `notes` | Markdown notes in a folder: search, checkboxes, pop-out window, Anytype | `kf6-syntax-highlighting` (optional) |
 | `recentfiles` | Last 10 files | |
 | `screenshot` | Region / window / screen menu + last-shot preview | `grim`, `slurp`, `wl-copy` |
 | `tasks` | Google Tasks checklist | one-time OAuth: `widgets/tasks/README.md` |

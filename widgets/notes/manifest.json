@@ -1,10 +1,10 @@
 {
   "id": "notes",
   "name": "Notes",
-  "description": "Scratchpad that autosaves to ~/.local/share/quickdock/notes.md (override with widgetConfig.notes.file)",
-  "version": "0.1.0",
+  "description": "Markdown notes in a folder (~/.local/share/quickdock/notes by default): search, checkboxes, pins",
+  "version": "0.2.0",
   "icon": "sticky_note_2",
   "options": [
-    {"key": "file", "type": "path", "label": "Notes file", "default": "~/.local/share/quickdock/notes.md"}
+    {"key": "folder", "type": "path", "label": "Notes folder", "default": "~/.local/share/quickdock/notes"}
   ]
 }

@@ -1,0 +1,397 @@
+import QtQuick
+import Quickshell
+import "../../core"
+import "notes.js" as N
+
+// The notes folder for the views (dropdown, window): the list, search, pins, the to-do count for the tile's dot, and
+// every change to the folder itself (new, rename, trash, the first-run import), all through notes.py.
+// - The list is read on start, after each change made here, after a buffer's save, and every 60 s while a view is open
+//   (viewOpen), and when one opens. A list that started before a change made here is dropped and read again.
+// - Search: setting `query` runs `notes.py search` 300 ms later; until its answer, `found` holds the last answer, or
+//   at first the notes whose title holds the query. Only the newest answer counts.
+// - Pending saves: the store owns the pending folders (pendingDir, and runtimeDir where a buffer's last-resort save on
+//   destruction goes) and the owner passes them to each NoteBuffer. On start it commits whatever a crash left in them
+//   (`notes.py commit` over all notes). While that reports failures or a buffer has a text it couldn't save, `error`
+//   is "Couldn't save" and the commit runs again every 60 s, and after each buffer save.
+// - Rename and trash of a note a buffer holds: the buffer is frozen (no edits, no saves of its own accord) and
+//   flushed, and the note's pending saves committed, before the file moves; then the buffer moves to the new title, or
+//   off the note (title ""), and is unfrozen. Nothing moves while a buffer has a text it couldn't save (`unsaved`):
+//   a later retry would write it under the old title and bring the old file back. The buffers' `unsaved` counts every
+//   note they hold texts for, so that check covers all notes, not only this one. Titles change through Qt.callLater,
+//   never inside a buffer's saved() or reloaded().
+// - Changes run one at a time, in order. A failed one sets `error` ("Couldn't save"; "Couldn't open" for the import)
+//   until the next change or until a view opens.
+// - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
+//   step.
+Item {
+    id: store
+    // absolute, no trailing "/"; "" while the owner's config isn't in (nothing is read until then)
+    property string folder
+    property string instanceId
+    property var pinned: []
+    // the NoteBuffers of the views; the owner sets pendingDir and runtimeDir on each to the store's
+    property var buffers: []
+    // a view is open: the list is read every 60 s
+    property bool viewOpen: false
+    property string query: ""
+    // pinned first, each group newest first
+    readonly property var notes: N.sortNotes(d.raw, pinned)
+    // the local matches for query, in the same order ([] for an empty query)
+    readonly property var found: {
+        const q = query.trim();
+        if (q === "") return [];
+        if (d.foundFor !== "") return N.sortNotes(d.found, pinned);
+        const l = q.toLowerCase();
+        return N.sortNotes(d.raw.filter(n => n.title.toLowerCase().indexOf(l) >= 0), pinned);
+    }
+    // the most recently changed note's title, "" for none
+    readonly property string newest: {
+        let best = null;
+        for (const n of d.raw)
+            if (!best || n.mtime > best.mtime) best = n;
+        return best ? best.title : "";
+    }
+    readonly property int openTodos: d.raw.reduce((n, x) => n + (x.open || 0), 0)
+    // notes the buffers hold texts for that aren't in the notes yet
+    readonly property int unsaved: {
+        let n = 0;
+        for (const b of buffers)
+            if (b) n += b.unsaved || 0;
+        return n;
+    }
+    readonly property string error: d.failed > 0 || unsaved > 0 ? "Couldn't save" : d.opError !== "" ? d.opError : d.listError
+    readonly property string pendingDir: {
+        const s = Quickshell.env("XDG_STATE_HOME");
+        const state = s && String(s).startsWith("/") ? s : Quickshell.env("HOME") + "/.local/state";
+        return state + "/quickdock/notes-pending";
+    }
+    readonly property string runtimeDir: {
+        const r = Quickshell.env("XDG_RUNTIME_DIR");
+        return r && String(r).startsWith("/") ? r + "/quickdock/notes-pending" : "";
+    }
+    // a note was renamed; sent before the buffers holding it move
+    signal renamed(string from, string to)
+    // a note in the list before is not in it now (trashed, renamed or deleted elsewhere: another bar's store, a file
+    // manager, Syncthing)
+    signal gone(string title)
+
+    // Reads the list again; cb() once a read that started after this call is in.
+    function refresh(cb) {
+        if (cb) d.listCbs.push(cb);
+        if (store.folder === "") return;
+        if (d.listing) d.listAgain = true;
+        else d.list();
+    }
+    // A new empty note; cb(title) with its safe, unique title, or cb("") if it failed.
+    function create(title, cb) {
+        d.queue(done => {
+            const folder = store.folder;
+            d.run(["new", folder], { title: String(title) }, o => {
+                if (!o || !o.ok) d.opError = "Couldn't save";
+                else if (folder === store.folder) d.add(o.title);
+                store.refresh();
+                if (cb) cb(o && o.ok ? o.title : "");
+                done();
+            });
+        });
+    }
+    // cb(title) with the new title, or cb("") if it failed or was refused
+    function rename(from, to, cb) {
+        d.queue(done => d.move(String(from), String(to), cb, done));
+    }
+    // cb(true), or cb(false) if it failed or was refused
+    function trash(title, cb) {
+        d.queue(done => d.move(String(title), null, cb, done));
+    }
+    function setPinned(title, on) {
+        const p = Array.prototype.slice.call(store.pinned || []).filter(t => t !== title);
+        if (on) p.push(title);
+        d.savePins(p);
+    }
+    // The old single notes file becomes Scratch while the folder has no notes (notes.py import); then the list is read
+    // and cb() runs.
+    function importOld(oldFile, cb) {
+        d.queue(done => {
+            const folder = store.folder;
+            if (folder === "") {
+                done();
+                if (cb) cb();
+                return;
+            }
+            d.run(["import", folder, String(oldFile)], null, o => {
+                if (!o || !o.ok) d.opError = "Couldn't open";
+                store.refresh(cb);
+                done();
+            });
+        });
+    }
+    // Commits the pending saves of every note, in both pending folders.
+    function commitAll() {
+        if (d.committing) {
+            d.commitAgain = true;
+            return;
+        }
+        d.committing = true;
+        d.run(d.commitArgs(""), null, o => {
+            d.committing = false;
+            d.failed = o && o.ok ? o.failed : 1;
+            if (d.commitAgain) {
+                d.commitAgain = false;
+                store.commitAll();
+            }
+            store.refresh();
+        });
+    }
+    // every buffer saves now (Dock's closeAll, which a restart runs first)
+    function flushAll() {
+        for (const b of store.buffers)
+            if (b) b.flush();
+    }
+
+    onFolderChanged: {
+        d.raw = [];
+        d.rawFolder = "";
+        d.found = [];
+        d.foundFor = "";
+        d.searchSeq++;
+        store.refresh();
+    }
+    onQueryChanged: {
+        if (query.trim() !== "") {
+            searchTimer.restart();
+            return;
+        }
+        searchTimer.stop();
+        d.searchSeq++;
+        d.found = [];
+        d.foundFor = "";
+    }
+    onViewOpenChanged: {
+        if (!viewOpen) return;
+        d.opError = "";
+        store.refresh();
+    }
+    Component.onCompleted: store.commitAll()
+
+    QtObject {
+        id: d
+        property var raw: []                // the helper's list (newest first), changed here at once by our own changes
+        property string rawFolder           // the folder raw is from
+        property int changes                // bumped by each change of ours: a list that started before is dropped
+        property bool listing
+        property bool listAgain
+        property var listCbs: []
+        property var found: []
+        property string foundFor            // the query `found` answers; "" = none yet
+        property int searchSeq
+        property int failed                 // notes the last commit of all left with an error
+        property bool committing
+        property bool commitAgain
+        property string opError
+        property string listError
+        property bool busy
+        property var ops: []
+        readonly property string helper: String(Qt.resolvedUrl("notes.py")).replace("file://", "")
+
+        function run(args, input, done) {
+            return jobComp.createObject(store, {
+                command: ["python3", "-I", d.helper].concat(args), input: input, done: done });
+        }
+
+        // `notes.py commit` over both pending folders, for one note (key) or all ("")
+        function commitArgs(key) {
+            return ["commit", store.pendingDir].concat(store.runtimeDir !== "" ? [store.runtimeDir] : [],
+                key !== "" ? [key] : []);
+        }
+
+        function norm(f) {
+            return String(f).replace(/\/+$/, "");
+        }
+
+        // changes run one at a time: fn(done)
+        function queue(fn) {
+            d.ops.push(fn);
+            d.next();
+        }
+
+        function next() {
+            if (d.busy || d.ops.length === 0) return;
+            d.busy = true;
+            d.opError = "";
+            const fn = d.ops.shift();
+            fn(() => {
+                d.busy = false;
+                Qt.callLater(d.next);
+            });
+        }
+
+        function list() {
+            if (store.folder === "") return;
+            d.listing = true;
+            d.listAgain = false;
+            const cbs = d.listCbs, folder = store.folder, changes = d.changes;
+            d.listCbs = [];
+            d.run(["list", folder], null, o => {
+                d.listing = false;
+                if (folder !== store.folder || changes !== d.changes) {
+                    // stale: read again, and its callbacks wait for that read
+                    d.listCbs = cbs.concat(d.listCbs);
+                    d.list();
+                    return;
+                }
+                if (o && o.ok) {
+                    d.take(folder, o.notes);
+                    d.listError = "";
+                } else {
+                    d.listError = "Couldn't open";
+                }
+                if (d.listAgain) d.list();
+                for (const cb of cbs) cb();
+                if (store.query.trim() !== "") d.search();
+            });
+        }
+
+        function take(folder, notes) {
+            const was = d.rawFolder === folder ? d.raw : null;
+            d.raw = notes;
+            d.rawFolder = folder;
+            if (!was) return;
+            const now = {};
+            for (const n of notes) now["t:" + n.title] = true;
+            for (const n of was)
+                if (!now["t:" + n.title]) store.gone(n.title);
+        }
+
+        function search() {
+            const q = store.query.trim(), folder = store.folder;
+            if (q === "" || folder === "") return;
+            const seq = ++d.searchSeq;
+            d.run(["search", folder], { query: q }, o => {
+                if (seq !== d.searchSeq || !o || !o.ok) return;
+                d.found = o.notes;
+                d.foundFor = q;
+            });
+        }
+
+        // our own changes show in the list at once
+        function add(title) {
+            d.changes++;
+            d.raw = [{ title: title, mtime: Math.floor(Date.now() / 1000), open: 0, snippet: "" }]
+                .concat(d.raw.filter(n => n.title !== title));
+        }
+
+        function retitle(from, to) {
+            d.changes++;
+            const old = d.raw.find(n => n.title === from);
+            const rest = d.raw.filter(n => n.title !== from && n.title !== to);
+            d.raw = old ? [Object.assign({}, old, { title: to })].concat(rest) : rest;
+        }
+
+        function drop(title) {
+            d.changes++;
+            d.raw = d.raw.filter(n => n.title !== title);
+        }
+
+        function savePins(p) {
+            if (store.instanceId !== "") Dock.saveWidget(store.instanceId, { pinned: p });
+        }
+
+        // Renames `from` to `to`, or trashes it (to null). cb(new title) / cb(true) when done; cb("") / cb(false) when
+        // it failed or was refused.
+        function move(from, to, cb, done) {
+            const folder = store.folder, trash = to === null;
+            const holders = store.buffers.filter(b => b && b.title === from && d.norm(b.folder) === folder);
+            const finish = result => {
+                if (cb) cb(result);
+                done();
+            };
+            const refuse = () => {
+                for (const b of holders) b.frozen = false;
+                d.opError = "Couldn't save";
+                finish(trash ? false : "");
+            };
+            if (folder === "" || from === "" || store.unsaved > 0) {
+                refuse();
+                return;
+            }
+            for (const b of holders) {
+                b.frozen = true;
+                b.flush();
+            }
+            // flush() puts a text the pending folder won't take in memory (unsaved)
+            if (store.unsaved > 0) {
+                refuse();
+                return;
+            }
+            d.run(d.commitArgs(Qt.md5(folder + "/" + from)), null, c => {
+                if (!c || !c.ok || store.unsaved > 0 || folder !== store.folder) {
+                    refuse();
+                    return;
+                }
+                const moved = title => {
+                    if (trash) d.drop(from);
+                    else if (title !== from) d.retitle(from, title);
+                    const pins = Array.prototype.slice.call(store.pinned || []);
+                    if (pins.indexOf(from) >= 0 && title !== from)
+                        d.savePins(pins.filter(t => t !== from && t !== title).concat(trash ? [] : [title]));
+                    if (!trash && title !== from) store.renamed(from, title);
+                    Qt.callLater(() => {
+                        for (const b of holders) {
+                            if (b.title === from && d.norm(b.folder) === folder) b.title = trash ? "" : title;
+                            b.frozen = false;
+                        }
+                        store.refresh();
+                        finish(trash ? true : title);
+                    });
+                };
+                if (trash) {
+                    d.run(["trash", folder], { title: from }, o => {
+                        // missing: never saved (a new note nobody typed in), or gone already
+                        if (o && (o.ok || o.error === "missing")) moved("");
+                        else refuse();
+                    });
+                    return;
+                }
+                d.run(["rename", folder], { from: from, to: to }, o => {
+                    if (o && o.ok) {
+                        moved(o.title);
+                    } else if (o && o.error === "missing" && holders.length > 0) {
+                        // an open note that was never saved: the new title is a new note
+                        d.run(["new", folder], { title: to }, n => {
+                            if (n && n.ok) moved(n.title);
+                            else refuse();
+                        });
+                    } else {
+                        refuse();
+                    }
+                });
+            });
+        }
+    }
+
+    Component { id: jobComp; Job {} }
+    Timer { id: searchTimer; interval: 300; onTriggered: d.search() }
+    Timer {
+        interval: 60000
+        repeat: true
+        running: store.folder !== "" && (store.viewOpen || d.failed > 0 || store.unsaved > 0)
+        onTriggered: {
+            if (d.failed > 0 || store.unsaved > 0) store.commitAll();
+            else store.refresh();
+        }
+    }
+    // each save of a buffer: the list again (open boxes, order), and the commit of all while one failed
+    Repeater {
+        model: store.buffers
+        delegate: Item {
+            required property var modelData
+            Connections {
+                target: modelData
+                function onSaved() {
+                    store.refresh();
+                    if (d.failed > 0) store.commitAll();
+                }
+            }
+        }
+    }
+}
