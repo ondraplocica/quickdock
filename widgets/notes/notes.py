@@ -25,8 +25,10 @@ TITLE_CHARS = 120
 TITLE_BYTES = 200                 # leaves room in the 255-byte file name for " (conflict ...)" or a trash time stamp
 NAME_MAX = 255
 # A list item with an unticked box: the rule checkboxOnLine in notes.js uses (marker -, *, + or digits then . or ),
-# any indent of spaces or tabs, at least one space or tab, then the box).
-OPEN_BOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \]", re.M)
+# any indent of spaces or tabs, at least one space or tab, then the box). Boxes in fenced code blocks don't count.
+OPEN_BOX = re.compile(r"[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \]")
+# A code fence, as fenceOn in notes.js: up to 3 spaces, 3 or more backticks or tildes, then the rest of the line.
+FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 # Invisible or direction-changing characters a title must not hide: zero-width space and non-joiner, LRM, RLM, BOM,
 # bidi embeddings, overrides and isolates, line and paragraph separators. U+200D stays: emoji sequences use it.
 INVISIBLE = frozenset("​‌‎‏﻿  " + "".join(map(chr, range(0x202A, 0x202F)))
@@ -212,8 +214,25 @@ def _around(text, m):
     return text[start:min(le, start + SNIPPET)].strip()
 
 
+def _open_boxes(text):
+    """Unticked boxes outside fenced code blocks, by the rules of checkboxOnLine and inFence in notes.js: a backtick
+    fence's info string holds no backtick; the closing fence has the same character, is at least as long and has only
+    spaces or tabs after it; a fence never closed hides the rest of the note."""
+    n, fence = 0, None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        f = FENCE.match(line)
+        if fence:
+            if f and f[1][0] == fence[0] and len(f[1]) >= len(fence) and not f[2].strip(" \t"):
+                fence = None
+        elif f and not (f[1][0] == "`" and "`" in f[2]):
+            fence = f[1]
+        elif OPEN_BOX.match(line):
+            n += 1
+    return n
+
+
 def _item(title, mtime, text, snippet=None):
-    return {"title": title, "mtime": mtime, "open": len(OPEN_BOX.findall(text)),
+    return {"title": title, "mtime": mtime, "open": _open_boxes(text),
             "snippet": _first_line(text) if snippet is None else snippet}
 
 

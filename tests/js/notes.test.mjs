@@ -1,6 +1,11 @@
 // Run: node --test tests/js/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { load } from "./load.mjs";
 
 const N = load("widgets/notes/notes.js");
@@ -26,18 +31,65 @@ test("sort", () => assert.deepEqual(plain(N.sortNotes([{ title: "a", mtime: 1 },
 
 // Cases the plan leaves open.
 
-// The same lines as OPEN_BOX in widgets/notes/notes.py: a box the dock can click is a box the helper counts.
-test("box rule matches the helper", () => {
-  for (const line of ["- [ ] a", "* [ ] a", "+ [ ] a", "1. [ ] a", "12) [ ] a", "\t- [ ] a", " \t 3. [ ] a",
-                      "-\t[ ] a", "-   [ ] a", "- [ ]", "- [ ]a"])
-    assert.ok(N.checkboxOnLine(line, 0), JSON.stringify(line));
-  for (const line of ["-[ ] a", "[ ] a", "a. [ ] a", "1 [ ] a", "1.[ ] a", "> - [ ] a", "- [  ] a", "- [y] a",
-                      "x - [ ] a", " - [ ] a", "-  [ ] a", "٣. [ ] a"])
-    assert.equal(N.checkboxOnLine(line, 0), null, JSON.stringify(line));
+// A box the dock can tick is exactly a box the helper counts. Each text with its number of open boxes; the test runs
+// both checkboxOnLine here and `notes.py list`, so the two rules can't drift apart.
+const BOX_CASES = [
+  ["- [ ] a", 1], ["* [ ] a", 1], ["+ [ ] a", 1], ["1. [ ] a", 1], ["12) [ ] a", 1], ["\t- [ ] a", 1],
+  [" \t 3. [ ] a", 1], ["-\t[ ] a", 1], ["-   [ ] a", 1], ["- [ ]", 1], ["- [ ]a", 1], ["- [x] a", 0], ["- [X] a", 0],
+  ["-[ ] a", 0], ["[ ] a", 0], ["a. [ ] a", 0], ["1 [ ] a", 0], ["1.[ ] a", 0], ["> - [ ] a", 0], ["- [  ] a", 0],
+  ["- [y] a", 0], ["x - [ ] a", 0], ["\u00a0- [ ] a", 0], ["- \u00a0[ ] a", 0], ["\u0663. [ ] a", 0],
+  // fenced code blocks hide their boxes; a fence never closed hides the rest of the note
+  ["```\n- [ ] a\n```", 0], ["~~~ md\n- [ ] a\n~~~", 0], ["```\n- [ ] a\n```\n- [ ] b", 1],
+  ["```sh\n- [ ] a\n- [ ] b", 0], ["- [ ] a\n~~~\n- [ ] b", 1], ["~~~\n- [ ] a\n~~", 0],
+  ["```ls```\n- [ ] a", 1], ["    ```\n- [ ] a\n    ```", 1], ["   ```\n- [ ] a\n   ```", 0],
+  ["~~~\n```\n- [ ] a\n~~~\n- [ ] b", 1], ["````\n```\n- [ ] a\n````\n- [ ] b", 1], ["```\n`````\n- [ ] a", 1],
+  ["```\n``` x\n- [ ] a\n```\n- [ ] b", 1], ["```\r\n- [ ] a\r\n```\r\n- [ ] b\r\n", 1],
+];
+function jsOpen(text) {
+  let n = 0;
+  for (let s = 0; ; s++) {
+    const b = N.checkboxOnLine(text, s);
+    if (b && b.replacement === "[x]") n++;
+    s = text.indexOf("\n", s);
+    if (s < 0) return n;
+  }
+}
+test("box rule and fences: the same counts here and in notes.py", () => {
+  const home = mkdtempSync(join(tmpdir(), "quickdock-notes-"));
+  try {
+    const dir = join(home, "notes");
+    mkdirSync(dir);
+    BOX_CASES.forEach(([text], i) => writeFileSync(join(dir, "c" + i + ".md"), text));
+    const helper = resolve(dirname(fileURLToPath(import.meta.url)), "../../widgets/notes/notes.py");
+    const out = JSON.parse(execFileSync("python3", ["-I", helper, "list", dir],
+                                        { cwd: home, env: { ...process.env, HOME: home }, input: "", encoding: "utf8" }));
+    const py = {};
+    for (const n of out.notes) py[n.title] = n.open;
+    BOX_CASES.forEach(([text, want], i) => {
+      assert.equal(jsOpen(text), want, "notes.js " + JSON.stringify(text));
+      assert.equal(py["c" + i], want, "notes.py " + JSON.stringify(text));
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
-test("box inside a code block still toggles, as the helper counts it", () => {
-  const t = "```\n- [ ] a\n```";
-  assert.deepEqual(plain(N.checkboxOnLine(t, 6)), { start: 6, end: 9, replacement: "[x]" });
+test("no box inside a code block", () => {
+  assert.equal(N.checkboxOnLine("```\n- [ ] a\n```", 6), null);
+  assert.equal(N.checkboxHit("```\n- [ ] a\n```", 6), null);
+  assert.equal(N.checkboxHit("~~~\n- [ ] a", 6), null);
+  assert.deepEqual(plain(N.checkboxHit("```\nx\n```\n- [ ] a", 12)), { start: 12, end: 15, replacement: "[x]" });
+});
+test("inFence: code lines only, an open fence runs to the end", () => {
+  const t = "a\n```\nx\n```\nb";
+  assert.deepEqual([0, 2, 6, 8, 12].map(p => N.inFence(t, p)), [false, false, true, false, false]);
+  assert.equal(N.inFence("```sh\n- a", 9), true);
+  assert.equal(N.inFence("~~~\n```\nx", 8), true);
+  assert.equal(N.inFence("```\n`````\nx", 10), false);
+  assert.equal(N.inFence("```ls```\nx", 9), false);
+  assert.equal(N.inFence("    ```\nx", 8), false);
+  assert.equal(N.inFence("```\r\nx\r\n```\r\ny", 12), false);
+  assert.equal(N.inFence("```\r\nx\r\n```\r\ny", 5), true);
+  assert.equal(N.inFence("```\nx", 99), false);
 });
 test("box on the line, not the next or previous one", () => {
   assert.equal(N.checkboxOnLine("\n- [ ] a", 0), null);
@@ -68,8 +120,18 @@ test("enter on empty items", () => {
 });
 test("enter at the end of a line in the middle of the text", () =>
   assert.deepEqual(plain(N.enterAction("- a\n- b\n", 3)), { kind: "insert", text: "\n- " }));
-test("enter inside a code block continues the list too, like the box rule", () =>
-  assert.deepEqual(plain(N.enterAction("```\n- a\n```", 7)), { kind: "insert", text: "\n- " }));
+test("enter inside a code block is a plain Enter", () => {
+  assert.equal(N.enterAction("```sh\n- a", 9), null);
+  assert.equal(N.enterAction("```\n- a\n```", 7), null);
+  assert.equal(N.enterAction("~~~\n- \n~~~", 6), null);
+  assert.deepEqual(plain(N.enterAction("```\nx\n```\n- a", 13)), { kind: "insert", text: "\n- " });
+});
+test("enter on a thematic break is a plain Enter", () => {
+  for (const line of ["* * *", "- - -", "***", "___", "  - - -", "*\t*\t*", "- - - -"])
+    assert.equal(N.enterAction(line, line.length), null, JSON.stringify(line));
+  assert.deepEqual(plain(N.enterAction("- - x", 5)), { kind: "insert", text: "\n- " });
+  assert.deepEqual(plain(N.enterAction("+ + +", 5)), { kind: "insert", text: "\n+ " });
+});
 test("CRLF line ends", () => {
   assert.deepEqual(plain(N.checkboxOnLine("a\r\n- [ ] b\r\n", 3)), { start: 5, end: 8, replacement: "[x]" });
   assert.deepEqual(plain(N.enterAction("- a\r\nb", 3)), { kind: "insert", text: "\n- " });
@@ -81,7 +143,10 @@ test("CRLF line ends", () => {
 test("code blocks: fence rules", () => {
   const t = "````\n```\nx\n````\n";
   assert.equal(t.slice(N.codeBlocks(t)[0].from, N.codeBlocks(t)[0].to), "```\nx");
-  assert.equal(N.codeBlocks("~~~\n```\n~~~").length, 1);
+  const tb = N.codeBlocks("~~~\n```\n~~~");
+  assert.equal(tb.length, 1); assert.equal(tb[0].to, 7);
+  const lb = N.codeBlocks("```\nx\n`````\ny");
+  assert.equal(lb.length, 1); assert.equal(lb[0].from, 4); assert.equal(lb[0].to, 5);
   assert.equal(N.codeBlocks("```ls```\nx\n```").length, 0);
   assert.equal(N.codeBlocks("    ```\nx\n    ```").length, 0);
   assert.equal(N.codeBlocks("   ```\nx\n   ```").length, 1);
@@ -104,10 +169,24 @@ test("url: end of text, edges, Markdown", () => {
   assert.equal(N.urlAt("a https://x.com b https://y.com", 20), "https://y.com");
   assert.equal(N.urlAt("https://", 3), ""); assert.equal(N.urlAt("https://.", 3), "");
   assert.equal(N.urlAt("ftp://e.com", 3), "");
+  assert.equal(N.urlAt("a\nsee https://e.com", 9), "https://e.com");
+});
+test("url: quotes and ellipsis, scheme case, word boundary", () => {
+  assert.equal(N.urlAt("\u201chttps://e.com/a\u201d", 5), "https://e.com/a");
+  assert.equal(N.urlAt("https://e.com/a\u2019", 5), "https://e.com/a");
+  assert.equal(N.urlAt("\u00abhttps://e.com\u00bb", 5), "https://e.com");
+  assert.equal(N.urlAt("see https://e.com\u2026", 6), "https://e.com");
+  assert.equal(N.urlAt("https://e.com/a).\u201d", 3), "https://e.com/a");
+  assert.equal(N.urlAt("HTTPS://E.COM/Path", 3), "https://E.COM/Path");
+  assert.equal(N.urlAt("Http://e.com", 3), "http://e.com");
+  assert.equal(N.urlAt("xhttps://e.com", 4), "");
+  assert.equal(N.urlAt("1https://e.com", 4), "");
+  assert.equal(N.urlAt("(https://e.com)", 4), "https://e.com");
 });
 test("sort: ties, nothing pinned, input left alone", () => {
   const notes = [{ title: "b", mtime: 5 }, { title: "A", mtime: 5 }, { title: "c", mtime: 9 }];
   assert.deepEqual(plain(N.sortNotes(notes, null).map(n => n.title)), ["c", "A", "b"]);
   assert.deepEqual(notes.map(n => n.title), ["b", "A", "c"]);
   assert.deepEqual(plain(N.sortNotes([], ["x"])), []);
+  assert.deepEqual(plain(N.sortNotes([{ title: "B", mtime: 1 }, { title: "a", mtime: 1 }], []).map(n => n.title)), ["a", "B"]);
 });

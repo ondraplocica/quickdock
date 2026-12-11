@@ -57,6 +57,17 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual(by["B"]["open"], 4)
         self.assertEqual(by["B"]["snippet"], "+ [ ] a")
 
+    def test_open_skips_fenced_code(self):
+        # the fence rules of inFence in notes.js; tests/js/notes.test.mjs runs a shared table through both
+        self.put("Back.md", "- [ ] a\n```sh\n- [ ] code\n```\n- [ ] b\n")
+        self.put("Tilde.md", "~~~\n- [ ] code\n```\n- [ ] still code\n~~~\n- [ ] b\n")
+        self.put("Open.md", "- [ ] a\n```\n- [ ] code\n\n- [ ] still code\n")
+        self.put("Inline.md", "```ls```\n- [ ] a\n")
+        by = {x["title"]: x["open"] for x in self.cli("list", self.d)["notes"]}
+        self.assertEqual(by, {"Back": 2, "Tilde": 1, "Open": 1, "Inline": 1})
+        r = self.cli("search", self.d, stdin={"query": "still"})
+        self.assertEqual({x["title"]: x["open"] for x in r["notes"]}, {"Tilde": 1, "Open": 1})
+
     def test_list_ignores_hidden_subdirs_and_non_md(self):
         self.put(".x.md", "hidden")
         self.put("sub/B.md", "in a subfolder")
