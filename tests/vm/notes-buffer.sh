@@ -15,10 +15,12 @@ SCENE=quickdock/tests/vm/notes-buffer
 LOG=notes-buffer.log
 failed=0
 
-# kills the quickshell whose command line ends in "-p ~/$SCENE" (never the dock)
+# kills the quickshell whose command line ends in "-p ~/$SCENE", and every quickshell with this run's NB_DIR (the scene
+# started again by Quickshell's crash handler has no -p in its command line); never the dock
 kill_scene() {
     "$VM" run "for p in \$(pgrep -x quickshell); do
             tr '\\0' ' ' < /proc/\$p/cmdline | grep -q -- \"-p \$HOME/$SCENE \$\" && kill \$p;
+            [ -n '${D:-}' ] && tr '\\0' '\\n' 2>/dev/null < /proc/\$p/environ | grep -qx -- 'NB_DIR=${D:-}' && kill \$p;
         done; true"
 }
 
@@ -323,6 +325,17 @@ check "existed and lost" "existed=true lost=false lost=true LT.md=back lost=fals
     Q edit 1 back; t() { [ "$(cat LT.md 2>/dev/null)" = back ] && [ "$(Q lost 1)" = false ]; }; W 30 t
     a="$a LT.md=$(cat LT.md) lost=$(Q lost 1)"; Q open 1 NEVER; t() { [ "$(Q ready 1)" = true ]; }; W 30 t
     echo "$a existed=$(Q existed 1) lost=$(Q lost 1)"')"
+
+# One buffer opens 20 notes in turn, ten times over, then saves the last. Qt 6.10's JS engine crashes on an object that
+# has had keys added and deleted about 130 times, taking turns among 14 or more keys, as the buffer's runs and saves
+# had: the scene must neither crash nor be started again by Quickshell's crash handler.
+check "20 notes in turn" "M20.md=last crashes=0 scene=same" "$(r 'c0=$(ls ~/.cache/quickshell/crashes 2>/dev/null | wc -l)
+    p0=$(quickshell list -p "$HOME/'"$SCENE"'" -j 2>/dev/null | md5sum); Q make 0 M01 > /dev/null; RD 0
+    for k in $(seq 10); do for n in $(seq -w 1 20); do Q open 0 "M$n" > /dev/null; RD 0; done; done
+    Q edit 0 last > /dev/null; Q flush 0 > /dev/null; t() { [ "$(cat M20.md 2>/dev/null)" = last ]; }; W 50 t
+    c=$(( $(ls ~/.cache/quickshell/crashes 2>/dev/null | wc -l) - c0 ))
+    [ "$(quickshell list -p "$HOME/'"$SCENE"'" -j 2>/dev/null | md5sum)" = "$p0" ] && s=same || s=other
+    echo "M20.md=$(cat M20.md 2>/dev/null) crashes=$c scene=$s"')"
 
 # SIGTERM while paused, after the file moved and a flush (closeAll) recorded the keys typed meanwhile: the next start's
 # commit of all notes (the store's) writes them into the renamed note, and the old name never comes back
