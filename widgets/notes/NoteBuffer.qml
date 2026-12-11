@@ -11,10 +11,14 @@ import "../../core"
 // another note opens and on destruction, where the commit is started through `launch` so it outlives the dock.
 // Opening a note commits whatever is pending for it (also from another view), then reads it.
 // The buffer never drops a text it couldn't get to disk. A text the pending folder won't take (a full disk) is held in
-// memory and written by `notes.py commit-stdin` instead; on destruction it goes to a pending file in runtimeDir (tmpfs)
-// if the pending folder still won't take it. Held texts and failed commits, also of notes no longer open, are tried
-// again on every save and every 5 s; `unsaved` counts those notes, and while there are any, `error` is "Couldn't
-// save". Reopening such a note shows that text rather than the one on disk.
+// memory and sent to `notes.py commit-stdin`, which writes it in the same locked run as the pending files, by its seq;
+// while that run is on its way, newer texts of the note are held too and follow it. On destruction a held text goes to
+// a pending file in runtimeDir (tmpfs) if the pending folder still won't take it. Held texts and failed commits, also
+// of notes no longer open, are tried again on every save and every 5 s (failures that won't go away by themselves,
+// such as a link in the note's place, after 5, 10, 20 s ... up to 2 min); `unsaved` counts those notes, and while
+// there are any, `error` is "Couldn't save". Reopening such a note shows that text rather than the one on disk.
+// A text over 2 MB is held and not saved (notes.py would not read the note back) until it is trimmed; destruction
+// still writes it. A note without write permission opens read-only (ready false, "Couldn't open").
 // A FileView watches the note only to trigger a read: the same hash as ours is our own save; another version is
 // adopted (reloaded()) while nothing is unsaved, and otherwise left to the next commit's conflict copy.
 // One helper run at a time per note; an old note's runs go on after a switch.
@@ -52,9 +56,9 @@ Item {
         d.dirty = true;
         saveTimer.restart();
     }
-    // saves now, and tries again whatever couldn't be saved
+    // saves now, and tries again at once whatever couldn't be saved
     function flush() {
-        d.save();
+        d.save(true);
     }
 
     onFolderChanged: d.open()
@@ -66,16 +70,15 @@ Item {
     // The jobs die with the buffer (a Process kills its child): the commits start again detached. A held text goes
     // to a pending file, in runtimeDir if the pending folder won't take it.
     Component.onDestruction: {
-        const just = d.path !== "" && d.dirty ? d.record() : "";
+        if (d.path !== "" && d.dirty) d.take();
         for (const key of Object.keys(d.saves)) {
             const e = d.saves[key];
-            if (e.held && !(key !== just && d.stash(e, buf.pendingDir))
-                    && !(buf.runtimeDir !== "" && d.stash(e, buf.runtimeDir)))
+            if (e.held && !d.stash(e, buf.pendingDir) && !(buf.runtimeDir !== "" && d.stash(e, buf.runtimeDir)))
                 console.warn("NoteBuffer: nowhere to save", e.folder + "/" + e.title + ".md");
         }
         if (typeof buf.launch !== "function") return;
         for (const key of Object.keys(d.saves))
-            buf.launch(["python3", "-I", d.helper].concat(d.commitArgs(key)));
+            buf.launch(["python3", "-I", d.helper].concat(d.commitArgs("commit", key)));
     }
 
     QtObject {
@@ -97,9 +100,12 @@ Item {
         property bool wantOpen              // the commit before its first read
         property bool wantRead
         property var opened: null           // the newest pending text, when the commit on open failed
-        // key -> {key, folder, title, text, base, serial, held, failed, again} for each note this buffer saved whose
-        // newest text (null: only pending files from before) isn't known to be in the note. held: that text is only
-        // in memory; failed: the last helper run for it failed; again: it wants a helper run
+        // key -> entry for each note this buffer saved whose newest text isn't known to be in the note:
+        //   text, base, seq: that text (null: only pending files from before), what it builds on, and when it came
+        //   serial: bumped whenever the text changes or goes into a pending file; a commit run that started before
+        //     doesn't settle it
+        //   held: the text is only in memory; sending: a commit-stdin run for it is on its way; big: over 2 MB
+        //   failed: the last helper run for it failed; delay, next: when to try again (backing off); again: wants a run
         property var saves: ({})
         property int unsaved                // saves held or failed
         property var busy: ({})             // key -> true while a helper run for that note goes on
@@ -107,6 +113,7 @@ Item {
         property real ms
         property int n: Math.floor(Math.random() * 900000)
         property bool stashOk
+        readonly property int readMax: 2097152          // notes.py READ_MAX: read refuses longer notes
         readonly property string helper: String(Qt.resolvedUrl("notes.py")).replace("file://", "")
 
         function run(args, input, done) {
@@ -114,8 +121,8 @@ Item {
                 command: ["python3", "-I", d.helper].concat(args), input: input, done: done });
         }
 
-        function commitArgs(key) {
-            return ["commit", buf.pendingDir].concat(buf.runtimeDir !== "" ? [buf.runtimeDir] : [], [key]);
+        function commitArgs(cmd, key) {
+            return [cmd, buf.pendingDir].concat(buf.runtimeDir !== "" ? [buf.runtimeDir] : [], [key]);
         }
 
         // {folder, title, path, key} of the note asked for; null for none; false for a title that isn't a plain name
@@ -125,6 +132,36 @@ Item {
             if (!f.startsWith("/") || f.includes("\0") || t.includes("/") || t.includes("\0") || t.startsWith("."))
                 return false;
             return { folder: f, title: t, path: f + "/" + t + ".md", key: Qt.md5(f + "/" + t) };
+        }
+
+        function entry(key, folder, title) {
+            return { key: key, folder: folder, title: title, text: null, base: null, seq: "", serial: 0, held: false,
+                sending: false, big: false, failed: false, delay: 0, next: 0, again: false };
+        }
+
+        // a new seq: <13-digit ms>-<6-digit counter>, rising
+        function nextSeq() {
+            d.ms = Math.max(Date.now(), d.ms);
+            d.n = (d.n + 1) % 1000000;
+            if (d.n === 0) d.ms++;
+            return String(d.ms).padStart(13, "0") + "-" + String(d.n).padStart(6, "0");
+        }
+
+        // whether t is longer than readMax bytes as UTF-8
+        function tooBig(t) {
+            if (t.length > d.readMax) return true;
+            if (t.length * 3 <= d.readMax) return false;
+            let n = 0;
+            for (let i = 0; i < t.length; i++) {
+                const c = t.charCodeAt(i);
+                if (c >= 0xD800 && c < 0xDC00) {
+                    n += 4;
+                    i++;
+                } else {
+                    n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+                }
+            }
+            return n > d.readMax;
         }
 
         function open() {
@@ -162,31 +199,42 @@ Item {
             d.step(d.key);
         }
 
-        // The open note's text becomes its newest save: into a pending file, or held. Returns the note's key.
-        function record() {
+        // The open note's text into its entry, held in memory until put() writes it. Returns the entry.
+        function take() {
             let e = d.saves[d.key];
-            if (!e)
-                e = d.saves[d.key] = { key: d.key, folder: d.folder, title: d.title, text: null, base: null,
-                    serial: 0, held: false, failed: false, again: false };
+            if (!e) e = d.saves[d.key] = d.entry(d.key, d.folder, d.title);
             if (e.text !== d.text) {
                 // a held text never reached the note, so the next one builds on what it built on
                 e.text = d.text;
                 e.base = d.base;
+                e.seq = d.nextSeq();
                 e.serial = ++d.serial;
-                d.put(e);
-            } else if (e.held) {
-                d.put(e);
-            } else if (e.failed) {
-                e.again = true;
+                e.held = true;
+                e.delay = 0;
+                e.next = 0;
             }
-            return d.key;
+            return e;
         }
 
-        // e's text into a pending file, else held in memory; either way a helper run follows
+        // The open note's text becomes its newest save: into a pending file, or held. Returns the note's key.
+        function record() {
+            const e = d.take();
+            if (e.held) d.put(e);
+            else if (e.failed) e.again = true;
+            return e.key;
+        }
+
+        // A held text into a pending file if the pending folder takes it; either way a helper run follows. Not while
+        // a commit-stdin run for the note is on its way: the text follows that run the same way, so a commit by
+        // someone else can't write it before the older one.
         function put(e) {
-            e.held = !d.stash(e, buf.pendingDir);
-            e.again = true;
-            if (!e.held && e.key === d.key) d.base = Qt.md5(e.text);
+            e.big = d.tooBig(e.text);
+            e.again = !e.big;
+            if (!e.big && !e.sending && d.stash(e, buf.pendingDir)) {
+                e.held = false;
+                e.serial = ++d.serial;
+                if (e.key === d.key) d.base = Qt.md5(e.text);
+            }
             d.count();
         }
 
@@ -199,10 +247,7 @@ Item {
 
         // Writes e as a new pending file in dir, synchronously; false if that failed.
         function stash(e, dir) {
-            d.ms = Math.max(Date.now(), d.ms);
-            d.n = (d.n + 1) % 1000000;
-            const name = dir + "/" + e.key + "." + String(d.ms).padStart(13, "0") + "-"
-                + String(d.n).padStart(6, "0") + ".json";
+            const name = dir + "/" + e.key + "." + d.nextSeq() + ".json";
             const json = JSON.stringify({ folder: e.folder, title: e.title, text: e.text, base: e.base });
             // pf.path is "" between writes, which clears what it holds, so setText() always writes
             pf.path = name;
@@ -216,19 +261,40 @@ Item {
             return ok;
         }
 
-        function save() {
+        function save(now) {
             saveTimer.stop();
-            d.retry(d.path !== "" && d.dirty ? d.record() : "");
+            d.retry(d.path !== "" && d.dirty ? d.record() : "", now);
         }
 
-        // held texts into the pending folder if it takes them now, failed commits again (`skip`: just recorded)
-        function retry(skip) {
+        // held texts into the pending folder if it takes them now, failed commits again, once their wait is over
+        // (`now`: at once); `skip`: just recorded
+        function retry(skip, now) {
+            const t = Date.now();
             for (const key of Object.keys(d.saves)) {
                 const e = d.saves[key];
-                if (key !== skip && e.held) d.put(e);
-                else if (key !== skip && e.failed) e.again = true;
+                if (key !== skip && (e.held || e.failed) && (now || t >= e.next)) {
+                    if (e.held) d.put(e);
+                    else e.again = true;
+                }
                 d.step(key);
             }
+        }
+
+        // a helper run for c failed: try again in 5 s, or later and later for a failure that won't go away by itself
+        function failed(c, o) {
+            c.failed = true;
+            const err = o ? o.error : "";
+            c.delay = err === "not-a-note" || err === "missing" || err === "read-only"
+                ? (c.delay ? Math.min(c.delay * 2, 120000) : 5000) : 0;
+            c.next = Date.now() + c.delay;
+            // a read tells whether the note is still editable (no write permission: read-only)
+            if (c.key === d.key && d.path !== "" && d.loaded) d.wantRead = true;
+        }
+
+        function succeeded(c) {
+            c.failed = false;
+            c.delay = 0;
+            c.next = 0;
         }
 
         // starts the next helper run for a note unless one is running: the commit on open, a save, then a read
@@ -246,7 +312,7 @@ Item {
                 });
             } else if (e && e.again) {
                 e.again = false;
-                if (e.held) d.direct(e);
+                if (e.held) d.send(e);
                 else d.commit(key, null);
             } else if (open && d.wantRead) {
                 d.wantRead = false;
@@ -265,18 +331,17 @@ Item {
             const e = d.saves[key], serial = e ? e.serial : 0;
             const folder = e ? e.folder : d.folder, title = e ? e.title : d.title;
             d.busy[key] = true;
-            d.run(d.commitArgs(key), null, o => {
+            d.run(d.commitArgs("commit", key), null, o => {
                 delete d.busy[key];
-                const c = d.saves[key];
+                let c = d.saves[key];
                 if (!o || !o.ok) {
-                    if (c) c.failed = true;
-                    else d.saves[key] = { key: key, folder: folder, title: title, text: null, base: null,
-                        serial: 0, held: false, failed: true, again: false };
+                    if (!c) c = d.saves[key] = d.entry(key, folder, title);
+                    d.failed(c, o);
                 } else if (c && !c.held && c.serial === serial) {
                     delete d.saves[key];
                     d.landed(key, c.text);
                 } else if (c) {
-                    c.failed = false;
+                    d.succeeded(c);
                 }
                 d.count();
                 if (then) then(o);
@@ -284,39 +349,31 @@ Item {
             });
         }
 
-        // A held text: the note's pending files go in first (they are older), then the text through commit-stdin.
-        function direct(e) {
-            const key = e.key;
+        // A held text to `notes.py commit-stdin`: written after the note's older pending files, in the same locked run.
+        function send(e) {
+            const key = e.key, serial = e.serial, text = e.text;
+            e.sending = true;
             d.busy[key] = true;
-            d.run(d.commitArgs(key), null, o => {
+            const save = { folder: e.folder, title: e.title, text: text, base: e.base, seq: e.seq };
+            d.run(d.commitArgs("commit-stdin", key), save, o => {
+                delete d.busy[key];
                 const c = d.saves[key];
-                if (!o || !o.ok || !c || !c.held) {
-                    delete d.busy[key];
-                    if (c && (!o || !o.ok)) c.failed = true;
-                    d.count();
-                    d.step(key);
-                    return;
-                }
-                const serial = c.serial, text = c.text;
-                d.run(["commit-stdin", c.folder], { folder: c.folder, title: c.title, text: text, base: c.base }, r => {
-                    delete d.busy[key];
-                    const now = d.saves[key];
-                    if (r && r.ok && now && now.held && now.serial === serial) {
-                        delete d.saves[key];
-                        d.landed(key, text);
-                    } else if (r && r.ok && now) {
-                        // a newer text came meanwhile: it builds on this one, which is in the note now
-                        now.failed = false;
-                        if (now.held) {
-                            now.base = Qt.md5(text);
-                            if (key === d.key) d.base = now.base;
-                        }
-                    } else if (now) {
-                        now.failed = true;
+                if (c) c.sending = false;
+                if (o && o.ok && c && c.held && c.serial === serial) {
+                    delete d.saves[key];
+                    d.landed(key, text);
+                } else if (o && o.ok && c) {
+                    // a newer text came meanwhile, held: it builds on this one, which is in the note now
+                    d.succeeded(c);
+                    if (c.held) {
+                        c.base = Qt.md5(text);
+                        if (key === d.key) d.base = c.base;
                     }
-                    d.count();
-                    d.step(key);
-                });
+                } else if (c) {
+                    d.failed(c, o);
+                }
+                d.count();
+                d.step(key);
             });
         }
 
@@ -336,12 +393,13 @@ Item {
             const first = !d.loaded;
             d.loaded = true;
             const ok = !!(o && o.ok);
-            if (ok || (o && o.error === "missing")) {
+            if ((ok && !o.readonly) || (o && o.error === "missing")) {
                 // missing: a new note, or deleted outside; the next save writes it (again)
                 if (d.error === "Couldn't open") d.error = "";
                 d.ready = true;
             } else {
-                // a link or anything else that isn't a regular file, text that isn't UTF-8, too big, or unreadable
+                // no write permission, a link or anything else that isn't a regular file, text that isn't UTF-8, too
+                // big, or unreadable
                 d.ready = false;
                 d.error = "Couldn't open";
             }
@@ -374,8 +432,8 @@ Item {
     }
 
     Component { id: jobComp; Job {} }
-    Timer { id: saveTimer; interval: 700; onTriggered: d.save() }
-    Timer { id: retryTimer; interval: 5000; repeat: true; running: d.unsaved > 0; onTriggered: d.retry("") }
+    Timer { id: saveTimer; interval: 700; onTriggered: d.save(false) }
+    Timer { id: retryTimer; interval: 5000; repeat: true; running: d.unsaved > 0; onTriggered: d.retry("", false) }
 
     // only tells us that the note changed; never reads or writes it
     FileView {

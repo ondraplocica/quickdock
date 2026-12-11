@@ -27,6 +27,8 @@ ShellRoot {
     IpcHandler {
         target: "nb"
         function edit(i: int, t: string): void { root.bufs[i].edit(t); }
+        // n characters, more than an ipc argument may hold
+        function fill(i: int, n: int): void { root.bufs[i].edit("x".repeat(n)); }
         function flush(i: int): void { root.bufs[i].flush(); }
         // destroys buffer i, as closing a view or rebuilding the bar does
         function drop(i: int): void { root.bufs[i].destroy(); }
