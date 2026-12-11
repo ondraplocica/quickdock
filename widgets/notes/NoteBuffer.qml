@@ -91,7 +91,8 @@ Item {
         const f = folder.replace(/\/+$/, "");
         const follow = buf.title === from && buf.folder.replace(/\/+$/, "") === f;
         const t = d.target(f, to);
-        if (t && d.path !== "" && d.loaded && d.folder === f && d.title === from && t.path !== d.path) {
+        const on = t && d.path !== "" && d.loaded && d.folder === f && d.title === from;
+        if (on && t.path !== d.path) {
             // what the buffer holds for the note goes to the new title, and is committed there once the pause ends
             const e = d.saves[d.key];
             if (e) {
@@ -113,6 +114,11 @@ Item {
             readTimer.stop();
             watcher.path = t.path;
             d.changed();
+        } else if (on && created) {
+            // the empty note was made under the same title (a new title that cleans to it): the next save builds on it
+            if (d.base === null) d.base = Qt.md5("");
+            const e = d.saves[d.key];
+            if (e && e.base === null) e.base = Qt.md5("");
         }
         // open() finds the buffer on the note already, unless it wasn't read yet
         if (follow) buf.title = to;

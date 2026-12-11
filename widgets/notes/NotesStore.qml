@@ -21,16 +21,18 @@ import "notes.js" as N
 //   after the rename land in the renamed note. notes.py rename gets the pending folders and the id, and records where
 //   the note went before it moves the file; `notes.py settle`, run once the buffers moved along and before the pause
 //   ends, sends the marked saves on to the new title (any commit of the old title would too, also on the next start
-//   after a SIGTERM). Nothing moves while a buffer has a text it couldn't save (`unsaved`): a later retry would write
-//   it under the old title and bring the old file back. The buffers' `unsaved` counts every note they hold texts for,
-//   so that check covers all notes, not only this one. Titles change through Qt.callLater, never inside a buffer's
-//   saved() or reloaded().
+//   after a SIGTERM). Until settle succeeds the buffers stay paused, since a commit of the new title would write before
+//   the saves sent on, and settle runs again: 1 s after it failed, then 2, 4 ... 30 s apart; later changes wait.
+//   Nothing moves while a buffer has a text it couldn't save (`unsaved`): a later retry would write it under the old
+//   title and bring the old file back. The buffers' `unsaved` counts every note they hold texts for, so that check
+//   covers all notes, not only this one. Titles change through Qt.callLater, never inside a buffer's saved() or
+//   reloaded().
 // - A rename of a note that isn't on disk: a note the buffer never wrote (Scratch before anything was typed) becomes a
 //   new note under the new title (notes.py rename with `create`); a note that was there (deleted or renamed elsewhere
 //   meanwhile) is gone, like a trash.
 // - Changes run one at a time, in order. `error`: "Couldn't save" while a change was refused or failed, until a later
-//   change succeeds, the buffers' `unsaved` comes back to 0, a view opens or the folder changes; "Couldn't open" after
-//   a failed import, until an import succeeds or the folder changes.
+//   change succeeds, the buffers' `unsaved` comes back to 0, a view opens or the folder changes, and while settle
+//   fails; "Couldn't open" after a failed import, until an import succeeds or the folder changes.
 // - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
 //   step.
 Item {
@@ -62,7 +64,7 @@ Item {
             if (b) n += b.unsaved || 0;
         return n;
     }
-    readonly property string error: d.failed > 0 || unsaved > 0 || d.refused ? "Couldn't save"
+    readonly property string error: d.failed > 0 || unsaved > 0 || d.refused || d.unsettled ? "Couldn't save"
         : d.importError !== "" ? d.importError : d.listError
     readonly property string pendingDir: {
         const s = Quickshell.env("XDG_STATE_HOME");
@@ -207,6 +209,7 @@ Item {
         property bool committing
         property bool commitAgain
         property bool refused               // a change was refused or failed: "Couldn't save"
+        property bool unsettled             // settle failed, and runs again: "Couldn't save"
         property string importError         // "Couldn't open"
         property string listError
         property bool busy
@@ -399,11 +402,19 @@ Item {
                             return;
                         }
                         // the saves the holders recorded under the old title go on to the new one before they commit it
-                        d.run(["settle"].concat(d.dirs(), [key]), { pause: pause }, s => {
-                            // they stay recorded, and the next commit of the old title sends them on
-                            if (!s || !s.ok) d.refused = true;
-                            end();
-                        });
+                        const settle = wait => {
+                            d.run(["settle"].concat(d.dirs(), [key]), { pause: pause }, s => {
+                                d.unsettled = !s || !s.ok;
+                                if (!d.unsettled) {
+                                    end();
+                                    return;
+                                }
+                                settleTimer.retry = () => settle(Math.min(wait * 2, 30000));
+                                settleTimer.interval = wait;
+                                settleTimer.restart();
+                            });
+                        };
+                        settle(1000);
                     });
                 };
                 if (trash) {
@@ -432,6 +443,12 @@ Item {
 
     Component { id: jobComp; Job {} }
     Timer { id: searchTimer; interval: 300; onTriggered: d.search() }
+    // the next try of a settle that failed (one at a time: changes run one at a time)
+    Timer {
+        id: settleTimer
+        property var retry: null
+        onTriggered: retry()
+    }
     Timer {
         interval: 60000
         repeat: true

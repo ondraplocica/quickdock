@@ -24,35 +24,39 @@
                                                         NoteBuffer couldn't write to a pending file
   notes.py settle <pendingdir> [<pendingdir2>] <key>   stdin {"pause"}   -> {"ok"}   see "A rename" below
 NoteBuffer saves an open note by writing <pendingdir>/<key>.<seq>.json = {"folder", "title", "text", "base"} first;
-commit then writes them oldest seq first, holding <key>.lock in each folder; a folder that can't take the lock and
-holds none of the note's saves is skipped, and with no lock at all nothing is written ("io"). A lock file stays, and
-holds the seq of the newest save written for the note. A second folder holds what a buffer saved on destruction while
-the first couldn't be written; a folder that doesn't exist and can't be made holds nothing. The save from stdin goes in
-by its seq among the pending ones; if a newer save was written before, it is kept as a conflict copy instead (unless
-the note holds its text, or it is that newest save itself).
-key = md5 hex of folder + "/" + title, seq = <13-digit ms>-<6-digit counter>, base = hash of the version the buffer
-last read or saved (null: none); a save may also have "pause" (see "A rename"). For each save: a target that isn't a
-regular file -> "not-a-note", a note without write permission -> "read-only", and a missing folder while base isn't null
-(a volume that isn't mounted?) -> "missing": the pending file is kept and the key stops there; the text already on
-disk -> nothing to write; a disk version other than base -> conflict copy of it first; then the temp file
-.<key>.<random>.tmp in the folder (the conflict copy's too; removing any a killed run left), fsync and os.replace. If
-the note changed after the check, the save starts again from the check instead. Only then the pending file goes. A
-failed write -> "io", the pending file kept. A pending file that doesn't parse or doesn't match its key is renamed to
-*.bad and skipped. Pending folders are made with mode 0700, or set to it.
+commit then writes them oldest seq first, holding <key>.lock in each folder; a folder that can't take the lock and holds
+none of the note's saves is skipped, and with no lock at all nothing is written ("io"). A lock file stays, and holds the
+seq of the newest save written for the note. A second folder holds what a buffer saved on destruction while the first
+couldn't be written; a folder that doesn't exist and can't be made holds nothing. The save from stdin goes in by its seq
+among the pending ones. A save whose seq is at or below the lock file's (a newer save was written before: one from
+stdin, or one sent on late after a rename) is kept as a conflict copy instead, unless the note holds its text or it is
+that newest save itself, so a note never goes back to an older text.
+key = md5 hex of folder + "/" + title, seq = <13-digit ms>-<6-digit counter>, base = hash of the version the buffer last
+read or saved (null: none); a save may also have "pause" (see "A rename"). For each save: a target that isn't a regular
+file -> "not-a-note", a note without write permission -> "read-only", and a missing folder while base isn't null (a
+volume that isn't mounted?) -> "missing": the pending file is kept and the key stops there; the text already on disk ->
+nothing to write; a disk version other than base -> conflict copy of it first (an empty note counts as none when base is
+null: there is nothing to keep); then the temp file .<key>.<random>.tmp in the folder (the conflict copy's too; removing
+any a killed run left), fsync and os.replace. If the note changed after the check, the save starts again from the check
+instead. Only then the pending file goes. A failed write -> "io", the pending file kept. A pending file that doesn't
+parse or doesn't match its key is renamed to *.bad and skipped. Pending folders are made with mode 0700, or set to it.
 A rename while a NoteBuffer holds the note: the store pauses the buffer with a pause id (md5 hex), commits the note,
 then runs rename with the pending folders and that id. A flush of the paused buffer (closing the dropdown, closeAll,
-destruction) still writes what was typed to a pending file under the old title, marked {"pause": id}, but never
-commits it; such a file may come after the note's file moved, since the dock writes pending files without the lock.
-So rename, holding the old key's lock, first records where the note goes in <pendingdir>/<old key>.moved = {"pause",
-"folder", "from", "to", "created"}, and only then moves the file (or, with "create" and no file under the old title, as
-for Scratch before anything was typed, makes the new title as an empty note: "created"). Every commit of the old key,
-holding its lock, first sends that pause's saves on to the new title (same seq and base; a null base becomes the empty
-note's hash when "created"), unless a file has the old title again, and then commits the new key too. A commit of all
-keys does keys with a record first, so a save sent on is written before newer saves of the new title. Once the buffer
-has moved along, the store runs settle, which sends them on the same way and removes the record. So a save recorded
-under the old title never brings the old file back, also after a SIGTERM in between: the next start's commit sends it
-on. A record left by a SIGTERM stays, harmless: no later save carries its pause. If the move fails, the record is
-removed.
+destruction) still writes what was typed to a pending file under the old title, marked {"pause": id}, but never commits
+it; such a file may come after the note's file moved, since the dock writes pending files without the lock. So rename,
+holding the old key's lock, first records where the note goes in <old key>.moved in each pending folder it locked =
+{"pause", "folder", "from", "to", "created", "dev", "ino"}, dev and ino being those of the file it moves (null when
+"created"), and only then moves the file. With "create" and no file under the old title (Scratch before anything was
+typed) it makes the new title as an empty note instead: "created". A new title that cleans to the old one moves nothing:
+the empty note is made under it, with no record. Every commit of the old key, holding its lock, first sends that pause's
+saves on to the new title (same seq and base; a null base becomes the empty note's hash when "created") once the rename
+has happened: it made the note, or the file under the old title, if any, isn't the one it moved (a new note may have
+that title now). A commit of one key then commits the new key too; a commit of all keys first sends on for every key
+with a record, then commits them all, so each note's saves go in by seq, those sent on among them. Once the buffer has
+moved along, the store runs settle, which sends them on the same way and removes the records; until settle succeeds the
+store keeps the buffer paused and runs it again. So a save recorded under the old title never brings the old file back,
+also after a SIGTERM in between: the next start's commit sends it on. A record left by a SIGTERM stays, harmless: no
+later save carries its pause. If the move fails, the records are removed.
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
 Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
@@ -61,7 +65,7 @@ stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" 
 | "read-only" | "io"}.
 """
 import codecs, errno, fcntl, hashlib, io, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
-from typing import NoReturn
+from typing import NoReturn, TypeGuard
 
 READ_MAX = 2 * 1024 * 1024        # list and search read at most this much of each file; read refuses more
 TRIES = 5                         # a commit gives up ("io") on a note that changes under it this many times
@@ -176,7 +180,7 @@ def _folder(arg):
     return f
 
 
-def _title_ok(title):
+def _title_ok(title) -> TypeGuard[str]:
     """Titles from callers are names, never paths."""
     return isinstance(title, str) and bool(title) and "/" not in title and "\0" not in title \
         and not title.startswith(".") and _utf8(title)
@@ -417,9 +421,10 @@ def cmd_rename(folder, pdirs):
         # a commit of the note that holds the lock writes before the file moves; one that comes later sends on
         held = _lock(_pdirs(pdirs), key, locks) if pdirs else []
         try:
-            there = stat.S_ISREG(os.lstat(src).st_mode)
+            st = os.lstat(src)
         except FileNotFoundError:
-            there = False
+            st = None
+        there = st is not None and stat.S_ISREG(st.st_mode)
         if not there and not create:
             fail("missing")
         if there and new == old:
@@ -427,18 +432,22 @@ def cmd_rename(folder, pdirs):
         title = unique_title(folder, new, own=old if there else None)
         if there and title == old:
             out({"ok": True, "title": old, "created": False})
-        record = None
-        if held and pause is not None:
-            record = os.path.join(held[0], key + ".moved")
-            _copy_new(record, io.BytesIO(json.dumps({"pause": pause, "folder": folder, "from": old, "to": title,
-                                                     "created": not there}).encode("utf-8")), prefix="." + key + ".")
+        records = []
         try:
+            # a new note under the old title (a name that cleans to it) moves nothing: no record
+            if held and pause is not None and title != old:
+                record = json.dumps({"pause": pause, "folder": folder, "from": old, "to": title, "created": not there,
+                                     "dev": st.st_dev if st and there else None,
+                                     "ino": st.st_ino if st and there else None}).encode("utf-8")
+                for pdir in held:
+                    records.append(os.path.join(pdir, key + ".moved"))
+                    _copy_new(records[-1], io.BytesIO(record), prefix="." + key + ".")
             if there:
                 os.rename(src, os.path.join(folder, title + ".md"))
             else:
                 os.close(os.open(os.path.join(folder, title + ".md"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
         except BaseException:
-            if record:
+            for record in records:
                 try:
                     os.unlink(record)
                 except OSError:
@@ -562,7 +571,7 @@ def _write(key, folder, title, data, base):
         if found is not None and not os.access(target, os.W_OK):
             raise ReadOnly(target)
         _sweep(folder, key)
-        if found is not None and _md5(found[0]) != base:
+        if found is not None and _md5(found[0]) != base and (found[0] or base is not None):
             conflict = _conflict_name(folder, title)
             _copy_new(os.path.join(folder, conflict + ".md"), io.BytesIO(found[0]), prefix="." + key + ".")
 
@@ -624,9 +633,24 @@ def _saves(pdirs, key, aside=True):
     return saves
 
 
+def _record(j, key):
+    """Whether j is a rename record of the note with this key (see "A rename")."""
+    if not isinstance(j, dict):
+        return False
+    pause, folder, old, created = j.get("pause"), j.get("folder"), j.get("from"), j.get("created")
+    if not (isinstance(pause, str) and KEY.fullmatch(pause) and isinstance(folder, str) and os.path.isabs(folder)
+            and "\0" not in folder and _title_ok(old) and _title_ok(j.get("to")) and isinstance(created, bool)
+            and (created or type(j.get("dev")) is int and type(j.get("ino")) is int)):
+        return False
+    try:
+        return _md5((folder + "/" + old).encode("utf-8")) == key
+    except UnicodeEncodeError:
+        return False
+
+
 def _records(pdirs, key):
-    """[(path, record)] of the renames recorded for a note (see "A rename"); a record that doesn't parse or doesn't
-    match key is renamed to *.bad."""
+    """[(path, record)] of the renames recorded for a note; a record that doesn't parse or doesn't match key is renamed
+    to *.bad."""
     found = []
     for pdir in pdirs:
         p = os.path.join(pdir, key + ".moved")
@@ -637,30 +661,35 @@ def _records(pdirs, key):
             continue
         except (ValueError, RecursionError):
             j = None
-        ok = isinstance(j, dict) and isinstance(j.get("pause"), str) and KEY.fullmatch(j["pause"]) \
-            and isinstance(j.get("folder"), str) and os.path.isabs(j["folder"]) and "\0" not in j["folder"] \
-            and _title_ok(j.get("from")) and _title_ok(j.get("to")) and isinstance(j.get("created"), bool)
-        try:
-            ok = ok and _md5((j["folder"] + "/" + j["from"]).encode("utf-8")) == key
-        except UnicodeEncodeError:
-            ok = False
-        if ok:
+        if _record(j, key):
             found.append((p, j))
         else:
             os.replace(p, p + ".bad")
     return found
 
 
+def _moved(r):
+    """Whether the recorded rename happened: it made the new title, or the file it moved no longer has the old title
+    (a new note may have it now)."""
+    if r["created"]:
+        return True
+    try:
+        st = os.lstat(os.path.join(r["folder"], r["from"] + ".md"))
+    except FileNotFoundError:
+        return True
+    return (st.st_dev, st.st_ino) != (r["dev"], r["ino"])
+
+
 def _forward(pdirs, key, dests):
-    """Sends the note's saves that a recorded rename paused on to the new title, while no file has the old title again:
-    each becomes a pending file of the new key with the same seq, then the old one goes. Adds the new keys to `dests`.
+    """Sends the note's saves that a recorded rename paused on to the new title, once that rename happened: each
+    becomes a pending file of the new key with the same seq, then the old one goes. Adds the new keys to `dests`.
     Called holding key's lock."""
     recs = {r["pause"]: r for _, r in _records(pdirs, key)}
     if not recs:
         return
     for seq, i, p, save, pause in _saves(pdirs, key):
         r = recs.get(pause)
-        if r is None or os.path.lexists(os.path.join(r["folder"], r["from"] + ".md")):
+        if r is None or not _moved(r):
             continue
         with open(p, "rb") as f:
             j = json.loads(f.read().decode("utf-8"))
@@ -719,12 +748,11 @@ def _commit_key(pdirs, key, sent=None, dests=None):
             saves = sorted(saves + [(sent[0], len(pdirs), None, sent[1], None)], key=lambda s: s[:2])
         done, conflict = None, None
         for seq, _, p, save, _ in saves:
-            if p is None and seq <= last:                    # from stdin, and a newer save is in already
+            if seq <= last:                                  # a newer save is in already, or this one is
                 conflict = (_keep(*save) if seq < last else None) or conflict
             else:
                 conflict = _write(*save) or conflict
                 done = _md5(save[3])
-            if seq > last:
                 last = seq
                 _mark(locks, last)
             if p is not None:
@@ -766,28 +794,8 @@ def _pdirs(pdirs):
     return [pdir for pdir, i in zip(pdirs, ids) if i is not None]
 
 
-def cmd_commit(pdirs, key, sent=None):
-    pdirs = _pdirs(pdirs)
-    if key is not None:
-        dests = set()
-        r = _commit_key(pdirs, key, sent, dests)
-        for k in sorted(dests - {key}):
-            _commit_key(pdirs, k)
-        out(r)
-
-    def keys():
-        return sorted({PENDING.fullmatch(n)[1] for pdir in pdirs for _, n in _keys(pdir)})
-    # keys with a recorded rename first: what they send on goes in before newer saves of the new title
-    first = [k for k in keys() if any(os.path.lexists(os.path.join(pdir, k + ".moved")) for pdir in pdirs)]
-    failed = sum(not _commit_key(pdirs, k)["ok"] for k in first)
-    out({"ok": True, "failed": failed + sum(not _commit_key(pdirs, k)["ok"] for k in keys() if k not in first)})
-
-
-def cmd_settle(pdirs, key):
-    [pause] = _stdin("pause")
-    if not KEY.fullmatch(pause):
-        fail("bad-input")
-    pdirs = _pdirs(pdirs)
+def _send_on(pdirs, key, pause=None):
+    """Holding key's lock, sends on what its recorded renames paused (_forward); then drops the records of `pause`."""
     locks = []
     try:
         _lock(pdirs, key, locks)
@@ -798,6 +806,33 @@ def cmd_settle(pdirs, key):
     finally:
         for lock in locks:
             os.close(lock)
+
+
+def cmd_commit(pdirs, key, sent=None):
+    pdirs = _pdirs(pdirs)
+    if key is not None:
+        dests = set()
+        r = _commit_key(pdirs, key, sent, dests)
+        for k in sorted(dests - {key}):
+            _commit_key(pdirs, k)
+        out(r)
+    # Every note with a recorded rename sends on first, so each note's saves, those sent on among them, then go in by
+    # seq. One that fails here tries again in its own commit below, which reports it.
+    for k in sorted({n[:-6] for pdir in pdirs for n in os.listdir(pdir) if n.endswith(".moved")
+                     and KEY.fullmatch(n[:-6])}):
+        try:
+            _send_on(pdirs, k)
+        except OSError:
+            pass
+    keys = sorted({m[1] for pdir in pdirs for n in os.listdir(pdir) if (m := PENDING.fullmatch(n))})
+    out({"ok": True, "failed": sum(not _commit_key(pdirs, k)["ok"] for k in keys)})
+
+
+def cmd_settle(pdirs, key):
+    [pause] = _stdin("pause")
+    if not KEY.fullmatch(pause):
+        fail("bad-input")
+    _send_on(_pdirs(pdirs), key, pause)
     out({"ok": True})
 
 

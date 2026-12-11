@@ -11,6 +11,9 @@
 # notes tiles on one note store; the last case adds one more for a while, as plugging in a screen does. Prints
 # "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the dock's log (~/dock.log on the VM). The last
 # cases stop the dock with SIGTERM and start it again. Exits 1 if anything failed. Stops the dock at the end.
+# The dock runs with a python3 stub first in PATH (~/.cache/quickdock-notes-dropdown on the VM, removed at the end): for
+# notes.py, `rename` waits while the flag file hold-rename exists there, and `settle` fails while fail-settle exists and
+# adds a line to settles each time; everything else goes straight to python3.
 # Screenshots: the dot on the tile is found by comparing the bars (layer surfaces from `hyprctl layers`) before and
 # after; the dropdown by comparing the screen with it closed and open; the list in it is read with tesseract. The
 # title field is clicked with `hyprctl dispatch movecursor` and `sudo -n ydotool click`. Assumes monitors at scale 1.
@@ -24,16 +27,16 @@ failed=0
 tmp=$(mktemp -d)
 
 # On the VM: N notes folder, OLD the old single file, CFG the dock's config, M and RO the folders of the option cases,
-# PD the pending folder; Q = `quickshell ipc ... call dock`;
+# PD the pending folder, ST the stub's folder; Q = `quickshell ipc ... call dock`;
 # W <tenths> <cmd...> waits until cmd succeeds; is <title> <text>: the note holds exactly the text (printf %b);
 # show <title>: the note with line breaks as "\n"; waitfor <title> <text> [tenths]: "ok" once the note holds the text,
 # else what it holds; pinned: widgetConfig.notes.pinned of dock.json as compact JSON; waitpin <json>: pinned once it is
 # that (3 s at most); setfolder <folder>: widgetConfig.notes.folder ("" removes it), written in place as the dock
-# would; dock: the PIDs of the dock from ~/quickdock; stop: that dock, the safe way; start: starts it; up: waits until
-# it answers.
+# would; dock: the PIDs of the dock from ~/quickdock; stop: that dock, the safe way; start: starts it (with the stub);
+# up: waits until it answers.
 pre='N=$HOME/.local/share/quickdock/notes OLD=$HOME/.local/share/quickdock/notes.md CFG=$HOME/quickdock/config/dock.json
     M=$HOME/.local/share/quickdock/notes-moved RO=$HOME/.local/share/quickdock/notes-ro
-    PD=${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending
+    PD=${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending ST=$HOME/.cache/quickdock-notes-dropdown
     Q() { quickshell -p "$HOME/quickdock" ipc call dock "$@"; }
     W() { local i; for i in $(seq "$1"); do "${@:2}" && return 0; sleep 0.1; done; return 1; }
     is() { [ "$(cat "$N/$1.md" 2>/dev/null; echo .)" = "$(printf "%b." "$2")" ]; }
@@ -56,7 +59,7 @@ with open(sys.argv[1], \"r+\") as f:
             tr "\0" " " < /proc/$p/cmdline | grep -q -- "-p $HOME/quickdock \$" && echo $p
         done; true; }
     stop() { Q closeAll > /dev/null 2>&1; sleep 1.5; for p in $(dock); do kill $p; done; true; }
-    start() { (cd ~; setsid quickshell -p "$HOME/quickdock" > ~/dock.log 2>&1 < /dev/null &); }
+    start() { (cd ~; PATH="$ST:$PATH" setsid quickshell -p "$HOME/quickdock" > ~/dock.log 2>&1 < /dev/null &); }
     up() { W 150 eval "quickshell -p \$HOME/quickdock ipc show 2>/dev/null | grep -q \"target dock\""; }
     '
 # rq <cmd> <args...>: runs one command on the VM after $pre, each argument quoted as it is
@@ -77,6 +80,7 @@ bak="" output="" late=""
 cleanup() {
     r "stop
         chmod -R u+rwx \"\$N\" \"\$RO\" 2>/dev/null
+        rm -rf \"\$ST\"
         if [ '$bak' = none ]; then rm -f \"\$CFG\"; elif [ -n '$bak' ]; then mv -f '$bak' \"\$CFG\"; fi
         for o in $output $late; do hyprctl output remove \$o > /dev/null; done"
     rm -rf "$tmp"
@@ -106,8 +110,20 @@ json.dump(c, open(p + ".tmp", "w"), indent=2)
 EOF
     mv -f "$CFG.tmp" "$CFG"
     chmod -R u+rwx "$N" "$RO" 2>/dev/null
-    rm -rf "$N" "$M" "$RO" "$PD" "$XDG_RUNTIME_DIR/quickdock/notes-pending"
+    rm -rf "$N" "$M" "$RO" "$PD" "$XDG_RUNTIME_DIR/quickdock/notes-pending" "$ST"
     mkdir -p "$(dirname "$OLD")" && printf "old text" > "$OLD" && touch -d "2026-01-02 03:04:05" "$OLD"
+    mkdir -p "$ST" && sed -e "s|@ST@|$ST|g" -e "s|@PY@|$(command -v python3)|" > "$ST/python3" <<"STUB"
+#!/bin/sh
+if [ "${2##*/}" = notes.py ]; then
+    case "$3" in
+        rename) while [ -e "@ST@/hold-rename" ]; do sleep 0.1; done;;
+        settle) echo >> "@ST@/settles"
+            if [ -e "@ST@/fail-settle" ]; then read -r _; echo "{\"ok\": false, \"error\": \"io\"}"; exit 0; fi;;
+    esac
+fi
+exec @PY@ "$@"
+STUB
+    chmod +x "$ST/python3"
     start'
 if ! r up; then
     echo "FAIL start: the dock does not answer"
@@ -501,6 +517,61 @@ r 'Q action notes "new Moved"' > /dev/null
 out="$out $(r 'W 30 test -e "$M/Moved.md"; LC_ALL=C ls -A "$M" | tr "\n" "|"; show Scratch')"
 if [ "$out" = "ok Moved.md|Scratch.md|sqwx" ]; then pass "folder changed while running"
 else fail "folder changed while running" "[$out]"; fi
+
+# --- a rename whose settle fails: the note stays paused, so nothing of it is committed, and the pane says Couldn't save
+# while settle runs again (1, 2, 4 ... s apart). The stub holds `rename` back until the keys typed meanwhile were
+# flushed under the old title (by closing the dropdown). Once settle gets through, all the text lands in the renamed
+# note, in order: no conflict copy, and the old file stays gone.
+r 'Q action notes "new Paused"' > /dev/null
+sleep 1.5
+key -- "t0"
+out=$(r 'N=$M; waitfor Paused t0')
+r 'touch "$ST/hold-rename" "$ST/fail-settle"; : > "$ST/settles"' > /dev/null
+if [ $geo = 1 ]; then
+    read -r tx ty < <(at 260 28)
+    click "$tx" "$ty"
+    sleep 0.5
+    ctrl a
+    key -- "Renamed"
+    r 'wtype -k Return; wtype " t1"' > /dev/null
+fi
+sleep 1
+r 'Q toggle notes' > /dev/null
+sleep 1.5
+r 'Q toggle notes' > /dev/null
+sleep 2
+key -- " t2"
+r 'rm "$ST/hold-rename"' > /dev/null
+sleep 5
+park
+sleep 0.5
+shot unsettled
+err=$(img ocr unsettled "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
+# runs: settle ran 3 times at least (at once, 1 s and 3 s later)
+out="$out $(r 'N=$M; n=$(ls "$N" | grep -c " (conflict ")
+    echo "Paused.md=$(show Paused) Renamed.md=$(show Renamed) conflicts=$n runs=$(grep -c "" "$ST/settles")"')"
+runs=${out##*runs=}
+out=${out% runs=*}
+if [ "$out" = "ok Paused.md=(no file) Renamed.md=t0 conflicts=0" ] && [ "$runs" -ge 3 ] && [[ $err == *save* ]]; then
+    pass "a failed settle keeps the note paused"
+else
+    fail "a failed settle keeps the note paused" "[$out] settle runs: $runs, error line: [$err]"
+fi
+r 'rm "$ST/fail-settle"' > /dev/null
+out=$(r 'N=$M; W 300 is Renamed "t0 t1 t2"; n=$(ls "$N" | grep -c " (conflict ")
+    echo "Paused.md=$(show Paused) Renamed.md=$(show Renamed) conflicts=$n"')
+sleep 1
+park
+sleep 0.5
+shot settled
+err=$(img ocr settled "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
+if [ "$out" = "Paused.md=(no file) Renamed.md=t0 t1 t2 conflicts=0" ] && [[ $err != *save* ]]; then
+    pass "once settle gets through, the text lands in order"
+else
+    fail "once settle gets through, the text lands in order" "[$out], error line: [$err]"
+fi
+r 'Q action notes "open Moved"' > /dev/null
+sleep 1.5
 
 logcheck "log clean"
 
