@@ -108,6 +108,8 @@ can no longer take the overflow.
   - Body: `<app> uses <n> GB`. The helper runs once for it.
   - The last notification (level and time) is kept in `$XDG_RUNTIME_DIR/quickdock/sysstats-warned.json`. A level
     already notified in the last 30 minutes isn't notified again, so a dock restart during an episode stays quiet.
+  - Every screen's bar has its own tile, but the dock sends one notification, not one per screen (my call, found in
+    the VM test with two screens).
 - **Options** in the manifest:
   - `notify` (bool, default true, label `Notify`);
   - `lowAt` (number, default 15, label `Low below % free`);

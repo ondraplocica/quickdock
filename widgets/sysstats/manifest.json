@@ -1,7 +1,27 @@
 {
   "id": "sysstats",
   "name": "System Stats",
-  "description": "CPU/RAM with a live sparkline",
-  "version": "0.1.0",
-  "icon": "monitoring"
+  "description": "CPU/RAM with a live sparkline; click for memory by app",
+  "version": "0.2.0",
+  "icon": "monitoring",
+  "options": [
+    {
+      "key": "notify",
+      "type": "bool",
+      "label": "Notify",
+      "default": true
+    },
+    {
+      "key": "lowAt",
+      "type": "number",
+      "label": "Low below % free",
+      "default": 15
+    },
+    {
+      "key": "criticalAt",
+      "type": "number",
+      "label": "Critical below % free",
+      "default": 10
+    }
+  ]
 }
