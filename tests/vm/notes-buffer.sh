@@ -234,6 +234,27 @@ check "note made read-only while open" "ready=false error=set RO2.md=s0 piled=no
     case "$(Q error 1)" in "$SAVE"|"$OPEN") e=set;; *) e="[$(Q error 1)]";; esac
     echo "ready=$(Q ready 1) error=$e RO2.md=$(cat RO2.md) piled=$([ "$n" -gt 1 ] && echo yes || echo no)"; chmod 644 RO2.md')"
 
+# A link renamed over the open note, then a regular file renamed back: the watcher followed the link, so only a read
+# on the back-off (5 s first) notices; every read points the watcher at the note again (without a read of its own),
+# and later changes come in.
+check "link over the note, then a file back" "error=Couldn't open ready=true text=back text=in place text=renamed idle reads=0" "$(r 'printf s0 > SL.md
+    Q flush 1; t() { [ "$(Q unsaved 1)" = 0 ]; }; W 50 t
+    Q open 1 SL; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; ln -s ../decoy.txt .l; mv .l SL.md
+    t() { [ "$(Q error 1)" = "$OPEN" ]; }; W 30 t; a="error=$(Q error 1)"; printf back > .f; mv .f SL.md
+    t() { [ "$(Q ready 1)" = true ] && [ "$(Q text 1)" = back ]; }; W 100 t; a="$a ready=$(Q ready 1) text=$(Q text 1)"
+    printf "in place" > SL.md; t() { [ "$(Q text 1)" = "in place" ]; }; W 30 t; a="$a text=$(Q text 1)"
+    printf renamed > .f; mv .f SL.md; t() { [ "$(Q text 1)" = renamed ]; }; W 30 t; a="$a text=$(Q text 1)"
+    : > "$RUNS"; sleep 3; echo "$a idle reads=$(grep -c "notes[.]py read" "$RUNS")"')"
+
+# frozen (the store renames or trashes the note): edits refused and no save of its own, flush() still saves what was
+# typed before; unfrozen, edits work again
+check "frozen" "ready=false text=f1 FZ.md=f0 pending=0 FZ.md=f1 ready=true FZ.md=f2" "$(r 'printf f0 > FZ.md
+    Q open 1 FZ; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q edit 1 f1; Q freeze 1 true; Q edit 1 typed; sleep 1.5
+    a="ready=$(Q ready 1) text=$(Q text 1) FZ.md=$(cat FZ.md) pending=$(ls "$P" | grep -c "^$(K FZ)\..*\.json$")"
+    Q flush 1; t() { [ "$(cat FZ.md)" = f1 ]; }; W 30 t; a="$a FZ.md=$(cat FZ.md)"; Q freeze 1 false
+    t() { [ "$(Q ready 1)" = true ]; }; W 30 t; a="$a ready=$(Q ready 1)"; Q edit 1 f2
+    t() { [ "$(cat FZ.md)" = f2 ]; }; W 30 t; echo "$a FZ.md=$(cat FZ.md)"')"
+
 kill_scene
 sleep 1
 # allowed: FileView's own warning for a write into the read-only pending folder

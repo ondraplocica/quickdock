@@ -20,7 +20,11 @@ import "../../core"
 // A text over 2 MB is held and not saved (notes.py would not read the note back) until it is trimmed; destruction
 // still writes it. A note without write permission opens read-only (ready false, "Couldn't open").
 // A FileView watches the note only to trigger a read: the same hash as ours is our own save; another version is
-// adopted (reloaded()) while nothing is unsaved, and otherwise left to the next commit's conflict copy.
+// adopted (reloaded()) while nothing is unsaved, and otherwise left to the next commit's conflict copy. It follows a
+// link renamed over the note and then watches the link's target, so every read points it at the note again, and while
+// the note is a link or missing it is read again after 5, 10, 20 s ... up to 2 min (recheck(): at once).
+// frozen (the owner renames or trashes the note): edits are refused and the buffer saves nothing of its own accord;
+// flush() still saves what was typed before, and runs already started finish.
 // One helper run at a time per note; an old note's runs go on after a switch.
 Item {
     id: buf
@@ -38,10 +42,12 @@ Item {
     }
     // the owner passes Dock.launch; used only on destruction
     property var launch: null
+    // set by the owner while it renames or trashes this note
+    property bool frozen: false
     readonly property string text: d.text
     readonly property bool dirty: d.dirty
-    // the first read is done and the note can be edited; the editor is read-only while false
-    readonly property bool ready: d.ready
+    // the first read is done, the note can be edited and isn't frozen; the editor is read-only while false
+    readonly property bool ready: d.ready && !frozen
     readonly property string error: d.unsaved > 0 ? "Couldn't save" : d.error
     // notes whose newest text is held in memory or whose last commit failed
     readonly property int unsaved: d.unsaved
@@ -51,7 +57,7 @@ Item {
 
     // new text from the editor
     function edit(t: string) {
-        if (!d.ready || t === d.text) return;
+        if (!buf.ready || t === d.text) return;
         d.text = t;
         d.dirty = true;
         saveTimer.restart();
@@ -60,7 +66,16 @@ Item {
     function flush() {
         d.save(true);
     }
+    // points the watcher at the note again and reads it now (when a view opens)
+    function recheck() {
+        d.readDelay = 0;
+        d.changed();
+    }
 
+    onFrozenChanged: {
+        if (frozen) saveTimer.stop();
+        else if (d.path !== "" && d.dirty) saveTimer.restart();
+    }
     onFolderChanged: d.open()
     onTitleChanged: d.open()
     Component.onCompleted: {
@@ -99,6 +114,7 @@ Item {
         property var base: null
         property bool wantOpen              // the commit before its first read
         property bool wantRead
+        property int readDelay              // the wait before reading again a note that is a link or missing
         property var opened: null           // the newest pending text, when the commit on open failed
         // key -> entry for each note this buffer saved whose newest text isn't known to be in the note:
         //   text, base, seq: that text (null: only pending files from before), what it builds on, and when it came
@@ -185,6 +201,8 @@ Item {
             d.loaded = false;
             d.base = null;
             d.opened = null;
+            d.readDelay = 0;
+            readTimer.stop();
             d.error = t === false ? "Couldn't open" : "";
             watcher.path = path;
             if (old !== "") d.step(old);
@@ -267,12 +285,12 @@ Item {
         }
 
         // held texts into the pending folder if it takes them now, failed commits again, once their wait is over
-        // (`now`: at once); `skip`: just recorded
+        // (`now`: at once; the open note while frozen only then); `skip`: just recorded
         function retry(skip, now) {
             const t = Date.now();
             for (const key of Object.keys(d.saves)) {
                 const e = d.saves[key];
-                if (key !== skip && (e.held || e.failed) && (now || t >= e.next)) {
+                if (key !== skip && (e.held || e.failed) && (now || (t >= e.next && !(buf.frozen && key === d.key)))) {
                     if (e.held) d.put(e);
                     else e.again = true;
                 }
@@ -318,6 +336,9 @@ Item {
                 d.wantRead = false;
                 const gen = d.gen;
                 d.busy[key] = true;
+                // the watcher may be on the target of a link that was in the note's place
+                watcher.path = "";
+                watcher.path = d.path;
                 d.run(["read", d.folder], { title: d.title }, o => {
                     delete d.busy[key];
                     if (gen === d.gen) d.fromDisk(o);
@@ -383,7 +404,7 @@ Item {
             if (text !== null) {
                 d.base = Qt.md5(text);
                 if (d.text === text) d.dirty = false;
-                else if (d.dirty && !saveTimer.running) saveTimer.restart();
+                else if (d.dirty && !saveTimer.running && !buf.frozen) saveTimer.restart();
             }
             buf.saved();
         }
@@ -393,6 +414,15 @@ Item {
             const first = !d.loaded;
             d.loaded = true;
             const ok = !!(o && o.ok);
+            if (o && (o.error === "not-a-note" || o.error === "missing")) {
+                // the watcher may miss the note coming back (a link's target is watched; see the read)
+                d.readDelay = d.readDelay ? Math.min(d.readDelay * 2, 120000) : 5000;
+                readTimer.interval = d.readDelay;
+                readTimer.restart();
+            } else {
+                d.readDelay = 0;
+                readTimer.stop();
+            }
             if ((ok && !o.readonly) || (o && o.error === "missing")) {
                 // missing: a new note, or deleted outside; the next save writes it (again)
                 if (d.error === "Couldn't open") d.error = "";
@@ -434,6 +464,7 @@ Item {
     Component { id: jobComp; Job {} }
     Timer { id: saveTimer; interval: 700; onTriggered: d.save(false) }
     Timer { id: retryTimer; interval: 5000; repeat: true; running: d.unsaved > 0; onTriggered: d.retry("", false) }
+    Timer { id: readTimer; onTriggered: d.changed() }
 
     // only tells us that the note changed; never reads or writes it
     FileView {
