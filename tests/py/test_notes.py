@@ -679,9 +679,13 @@ class NotesFolder(unittest.TestCase):
         # the same text as the note's, or the save written last itself (sent again): nothing to keep
         self.assertEqual(self.cli("commit-stdin", self.p, key, stdin=self.stdin_save("A", "newer", md5("v0"), 1)),
                          {"ok": True, "hash": None, "conflict": None})
-        self.assertEqual(self.cli("commit-stdin", self.p, key, stdin=self.stdin_save("A", "other", md5("v0"), 3)),
+        self.assertEqual(self.cli("commit-stdin", self.p, key, stdin=self.stdin_save("A", "newer", md5("v0"), 3)),
                          {"ok": True, "hash": None, "conflict": None})
         self.assertEqual(len(self.files()), 2)
+        # another text with that same seq (two buffers in one millisecond) is kept, not dropped
+        r = self.cli("commit-stdin", self.p, key, stdin=self.stdin_save("A", "other", md5("v0"), 3))
+        self.assertEqual(self.get(r["conflict"] + ".md"), "other")
+        self.assertEqual(len(self.files()), 3)
         # a newer one is written as usual
         self.assertEqual(self.cli("commit-stdin", self.p, key, stdin=self.stdin_save("A", "newest", md5("newer"), 4)),
                          {"ok": True, "hash": md5("newest"), "conflict": None})
@@ -705,6 +709,23 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": None, "conflict": None})
         self.assertEqual(len(self.files()), 2)
         self.assertEqual(self.pending(), [])
+
+    def test_commit_writes_a_low_seq_save_made_from_the_note_on_disk(self):
+        # the clock went back (a save made while it was ahead left a high seq in the lock file): a new buffer's saves
+        # have lower seqs but are made from the note on disk, so they still go in, with no conflict copy
+        self.put("A.md", "v0")
+        key = self.pend("A", "v1", md5("v0"), 9)
+        self.assertTrue(self.cli("commit", self.p, key)["ok"])
+        for seq, (text, base) in enumerate([("v2", "v1"), ("v3", "v2")], start=2):
+            self.pend("A", text, md5(base), seq)
+            self.assertEqual(self.cli("commit", self.p, key), {"ok": True, "hash": md5(text), "conflict": None})
+        self.assertEqual(self.get("A.md"), "v3")
+        self.assertEqual(self.files(), ["A.md"])
+        # one made from an older version still doesn't set the note back
+        self.pend("A", "old", md5("v1"), 5)
+        r = self.cli("commit", self.p, key)
+        self.assertEqual(self.get("A.md"), "v3")
+        self.assertEqual(self.get(r["conflict"] + ".md"), "old")
 
     def test_commit_stdin_waits_for_the_key_lock(self):
         key = md5(self.d + "/A")
