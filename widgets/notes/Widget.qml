@@ -4,9 +4,9 @@ import "../../core"
 
 // Notes: Markdown notes in a folder (option `folder`, default ~/.local/share/quickdock/notes), one <title>.md each.
 // The tile has a dot while any note has an unticked checkbox. The dropdown (NotesPane) shows one note at a time, with
-// search, pins and the list. Each bar has its own Widget; the bars of one instance share a NotesCore (NotesHub), which
-// holds the notes, the dropdown's note and what happens on start (see there). Opening this dropdown closes another
-// bar's.
+// search, pins and the list; its pop-out button moves the note to the instance's window. Each bar has its own Widget;
+// the bars of one instance share a NotesCore (NotesHub), which holds the notes, the note of the dropdown and of the
+// window, and what happens on start (see there). Opening this dropdown closes another bar's.
 // - Keys and tests: `quickshell ipc -p <dock> call dock toggle notes` closes the instance's open dropdown, on whichever
 //   bar, or else opens this one with the editor focused (the call reaches only the Widget loaded last);
 //   `... call dock action notes "<command>"` runs NotesCore.action(): `new <title>`, `open <title>`, `pin <title>`,

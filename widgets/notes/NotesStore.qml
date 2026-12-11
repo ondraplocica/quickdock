@@ -81,11 +81,11 @@ Item {
     // manager, Syncthing)
     signal gone(string title)
 
-    // the most recently changed note's title other than `except`, "" for none
+    // the most recently changed note's title not in `except` (a list of titles), "" for none
     function newestBut(except) {
         let best = null;
         for (const n of d.raw)
-            if (n.title !== except && (!best || n.mtime > best.mtime)) best = n;
+            if (except.indexOf(n.title) < 0 && (!best || n.mtime > best.mtime)) best = n;
         return best ? best.title : "";
     }
     // Reads the list again; cb() once a read that started after this call is in.
