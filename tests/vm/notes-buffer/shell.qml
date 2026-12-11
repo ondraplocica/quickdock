@@ -35,8 +35,13 @@ ShellRoot {
         function open(i: int, title: string): void { root.bufs[i].title = title; }
         // what the store does around a trash of the note
         function freeze(i: int, on: bool): void { root.bufs[i].frozen = on; }
-        // what the store does around a rename: pause, and after the file moved, moved()
-        function pause(i: int, on: bool): void { root.bufs[i].paused = on; }
+        // what the store does around a rename: pause with the id that marks the saves recorded meanwhile, and after
+        // the file moved, moved()
+        function pause(i: int, on: bool, id: string): void {
+            if (on) root.bufs[i].pauseId = id;
+            root.bufs[i].paused = on;
+            if (!on) root.bufs[i].pauseId = "";
+        }
         function moved(i: int, from: string, to: string, created: bool): void {
             root.bufs[i].moved(Quickshell.env("NB_DIR"), from, to, created);
         }

@@ -16,15 +16,21 @@ import "notes.js" as N
 //   is "Couldn't save" and the commit runs again every 60 s, and after each buffer save.
 // - Rename and trash of a note a buffer holds: the buffer is flushed, and the note's pending saves committed, before
 //   the file moves. For a trash the buffer is frozen meanwhile (no edits, no saves of its own accord), then moves off
-//   the note (title ""). For a rename it is paused (edits taken, no saves of its own accord), then moved() along with
-//   the file, so keys typed right after the rename land in the renamed note. Nothing moves while a buffer has a text
-//   it couldn't save (`unsaved`): a later retry would write it under the old title and bring the old file back. The
-//   buffers' `unsaved` counts every note they hold texts for, so that check covers all notes, not only this one.
-//   Titles change through Qt.callLater, never inside a buffer's saved() or reloaded().
+//   the note (title ""). For a rename it is paused with a pause id (edits taken; a flush writes them to a pending file
+//   marked with the id, and nothing of the note is committed), then moved() along with the file, so keys typed right
+//   after the rename land in the renamed note. notes.py rename gets the pending folders and the id, and records where
+//   the note went before it moves the file; `notes.py settle`, run once the buffers moved along and before the pause
+//   ends, sends the marked saves on to the new title (any commit of the old title would too, also on the next start
+//   after a SIGTERM). Nothing moves while a buffer has a text it couldn't save (`unsaved`): a later retry would write
+//   it under the old title and bring the old file back. The buffers' `unsaved` counts every note they hold texts for,
+//   so that check covers all notes, not only this one. Titles change through Qt.callLater, never inside a buffer's
+//   saved() or reloaded().
 // - A rename of a note that isn't on disk: a note the buffer never wrote (Scratch before anything was typed) becomes a
-//   new note under the new title; a note that was there (deleted or renamed elsewhere meanwhile) is gone, like a trash.
-// - Changes run one at a time, in order. A failed one sets `error` ("Couldn't save"; "Couldn't open" for the import)
-//   until a later change succeeds or the folder changes.
+//   new note under the new title (notes.py rename with `create`); a note that was there (deleted or renamed elsewhere
+//   meanwhile) is gone, like a trash.
+// - Changes run one at a time, in order. `error`: "Couldn't save" while a change was refused or failed, until a later
+//   change succeeds, the buffers' `unsaved` comes back to 0, a view opens or the folder changes; "Couldn't open" after
+//   a failed import, until an import succeeds or the folder changes.
 // - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
 //   step.
 Item {
@@ -56,7 +62,8 @@ Item {
             if (b) n += b.unsaved || 0;
         return n;
     }
-    readonly property string error: d.failed > 0 || unsaved > 0 ? "Couldn't save" : d.opError !== "" ? d.opError : d.listError
+    readonly property string error: d.failed > 0 || unsaved > 0 || d.refused ? "Couldn't save"
+        : d.importError !== "" ? d.importError : d.listError
     readonly property string pendingDir: {
         const s = Quickshell.env("XDG_STATE_HOME");
         const state = s && String(s).startsWith("/") ? s : Quickshell.env("HOME") + "/.local/state";
@@ -92,9 +99,9 @@ Item {
             const folder = store.folder;
             d.run(["new", folder], { title: String(title) }, o => {
                 if (!o || !o.ok) {
-                    d.opError = "Couldn't save";
+                    d.refused = true;
                 } else if (folder === store.folder) {
-                    d.opError = "";
+                    d.refused = false;
                     d.add(o.title);
                 }
                 store.refresh();
@@ -127,7 +134,7 @@ Item {
                 return;
             }
             d.run(["import", folder, String(oldFile)], null, o => {
-                if (folder === store.folder) d.opError = o && o.ok ? "" : "Couldn't open";
+                if (folder === store.folder) d.importError = o && o.ok ? "" : "Couldn't open";
                 store.refresh(cb);
                 done();
             });
@@ -157,7 +164,8 @@ Item {
     }
 
     onFolderChanged: {
-        d.opError = "";
+        d.refused = false;
+        d.importError = "";
         d.raw = [];
         d.rawFolder = "";
         d.found = [];
@@ -175,7 +183,13 @@ Item {
         d.found = [];
         d.foundFor = "";
     }
-    onViewOpenChanged: if (viewOpen) store.refresh()
+    onViewOpenChanged: {
+        if (!viewOpen) return;
+        d.refused = false;
+        store.refresh();
+    }
+    // a refused change waited for this
+    onUnsavedChanged: if (unsaved === 0) d.refused = false
     Component.onCompleted: store.commitAll()
 
     QtObject {
@@ -192,7 +206,8 @@ Item {
         property int failed                 // notes the last commit of all left with an error
         property bool committing
         property bool commitAgain
-        property string opError
+        property bool refused               // a change was refused or failed: "Couldn't save"
+        property string importError         // "Couldn't open"
         property string listError
         property bool busy
         property var ops: []
@@ -203,10 +218,13 @@ Item {
                 command: ["python3", "-I", d.helper].concat(args), input: input, done: done });
         }
 
+        function dirs() {
+            return [store.pendingDir].concat(store.runtimeDir !== "" ? [store.runtimeDir] : []);
+        }
+
         // `notes.py commit` over both pending folders, for one note (key) or all ("")
         function commitArgs(key) {
-            return ["commit", store.pendingDir].concat(store.runtimeDir !== "" ? [store.runtimeDir] : [],
-                key !== "" ? [key] : []);
+            return ["commit"].concat(d.dirs(), key !== "" ? [key] : []);
         }
 
         function norm(f) {
@@ -308,13 +326,20 @@ Item {
         // Renames `from` to `to`, or trashes it (to null). cb(new title) / cb(true) when done; cb("") / cb(false) when
         // it failed or was refused.
         function move(from, to, cb, done) {
-            const folder = store.folder, trash = to === null;
+            const folder = store.folder, trash = to === null, key = Qt.md5(folder + "/" + from);
             const holders = store.buffers.filter(b => b && b.title === from && d.norm(b.folder) === folder);
+            // marks the saves the holders record while the rename runs
+            const pause = trash ? "" : Qt.md5([folder, from, Date.now(), Math.random()].join("\n"));
             // a trash freezes the holders (no edits); a rename pauses them (edits kept for the new name)
             const hold = on => {
                 for (const b of holders) {
-                    if (trash) b.frozen = on;
-                    else b.paused = on;
+                    if (trash) {
+                        b.frozen = on;
+                        continue;
+                    }
+                    if (on) b.pauseId = pause;
+                    b.paused = on;
+                    if (!on) b.pauseId = "";
                 }
             };
             const finish = result => {
@@ -323,7 +348,7 @@ Item {
             };
             const refuse = () => {
                 hold(false);
-                d.opError = "Couldn't save";
+                d.refused = true;
                 finish(trash ? false : "");
             };
             if (folder === "" || from === "" || store.unsaved > 0) {
@@ -337,14 +362,14 @@ Item {
                 refuse();
                 return;
             }
-            d.run(d.commitArgs(Qt.md5(folder + "/" + from)), null, c => {
+            d.run(d.commitArgs(key), null, c => {
                 if (!c || !c.ok || store.unsaved > 0 || folder !== store.folder) {
                     refuse();
                     return;
                 }
                 // the file moved (title: its new name; created: a new, empty file), or is gone (title "")
                 const moved = (title, created) => {
-                    d.opError = "";
+                    d.refused = false;
                     if (title === "") d.drop(from);
                     else if (title !== from) d.retitle(from, title);
                     const pins = Array.prototype.slice.call(store.pinned || []);
@@ -364,9 +389,21 @@ Item {
                                 b.title = "";
                             }
                         }
-                        hold(false);
-                        store.refresh();
-                        finish(trash ? true : title);
+                        const end = () => {
+                            hold(false);
+                            store.refresh();
+                            finish(trash ? true : title);
+                        };
+                        if (title === "" || title === from) {
+                            end();
+                            return;
+                        }
+                        // the saves the holders recorded under the old title go on to the new one before they commit it
+                        d.run(["settle"].concat(d.dirs(), [key]), { pause: pause }, s => {
+                            // they stay recorded, and the next commit of the old title sends them on
+                            if (!s || !s.ok) d.refused = true;
+                            end();
+                        });
                     });
                 };
                 if (trash) {
@@ -377,15 +414,11 @@ Item {
                     });
                     return;
                 }
-                d.run(["rename", folder], { from: from, to: to }, o => {
+                // create: an open note that was never written; the new title is a new note
+                const create = holders.length > 0 && !holders.some(b => b.existed);
+                d.run(["rename", folder].concat(d.dirs()), { from: from, to: to, pause: pause, create: create }, o => {
                     if (o && o.ok) {
-                        moved(o.title);
-                    } else if (o && o.error === "missing" && holders.length > 0 && !holders.some(b => b.existed)) {
-                        // an open note that was never written: the new title is a new note
-                        d.run(["new", folder], { title: to }, n => {
-                            if (n && n.ok) moved(n.title, true);
-                            else refuse();
-                        });
+                        moved(o.title, o.created);
                     } else if (o && o.error === "missing") {
                         // deleted or renamed elsewhere: gone
                         moved("");

@@ -47,9 +47,12 @@ Item {
         d.follow();
         d.attach();
     }
+    // one search per store: a pane made later (a bar for a screen plugged in) shows the query the others filter by
+    onStoreChanged: searchInput.text = store ? store.query : ""
     onActiveChanged: d.attach()
     onItemsChanged: d.relist()
     Component.onCompleted: {
+        searchInput.text = store ? store.query : "";
         d.follow();
         d.attach();
         d.relist();
