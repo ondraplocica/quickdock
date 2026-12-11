@@ -575,35 +575,70 @@ r 'Q action notes "open Moved"' > /dev/null
 sleep 1.5
 
 # --- the pop-out window: the notes instance has one, on a buffer of its own, and each note is in one view at a time.
-# The pop-out moves the dropdown's note to the window and closes the dropdown. To see that the dropdown closed, the
+# The pop-out moves the dropdown's note to the window and closes the dropdown, here right after typing (well within
+# the 700 ms after the last key): the text is in the note, with no conflict copy. To see that the dropdown closed, the
 # screen with the window open is compared with the screen after closeAll: only the editor's blinking cursor may differ.
-# win: "x y w h" of the window (layout coordinates), nothing while there is none
+# win: "x y w h" of the window (layout coordinates), nothing while there is none; winplace: "floating dx dy", floating
+# 1 or 0 and how far the window's middle is from its monitor's
 win() {
     "$VM" run 'hyprctl clients -j' | python3 -c 'import json, sys
 for c in json.load(sys.stdin):
     if c["title"] == "quickdock notes":
         print(*c["at"], *c["size"])'
 }
+winplace() {
+    "$VM" run 'hyprctl clients -j; echo ---; hyprctl monitors -j' | python3 -c 'import json, sys
+c, m = sys.stdin.read().split("---\n", 1)
+for w in json.loads(c):
+    if w["title"] == "quickdock notes":
+        o = next(x for x in json.loads(m) if x["id"] == w["monitor"])
+        dx = w["at"][0] + w["size"][0] / 2 - (o["x"] + o["width"] / o["scale"] / 2)
+        dy = w["at"][1] + w["size"][1] / 2 - (o["y"] + o["height"] / o["scale"] / 2)
+        print(int(w["floating"]), round(abs(dx)), round(abs(dy)))'
+}
+# conflicts: how many conflict copies the moved folder holds
+conflicts='n=$(ls "$M" | grep -c " (conflict "); echo "conflicts=$n"'
 r 'Q action notes "new Long"' > /dev/null
 sleep 1.5
-key -- "long"
-out=$(r 'N=$M; waitfor Long long')
-r 'Q action notes popout' > /dev/null
+r 'wtype long; Q action notes popout' > /dev/null
+out=$(r 'N=$M; echo "$(waitfor Long long) $('"$conflicts"')"')
 sleep 3
 park
 sleep 0.5
 read -r wx wy ww wh < <(win)
+read -r fl fdx fdy < <(winplace)
 shot pop0
 r 'Q closeAll' > /dev/null
 sleep 1.5
 shot pop1
 read -r _ _ cw ch < <(img drop pop0 pop1)
-if [ "$out" = ok ] && [ -n "${wh:-}" ] && [ "${cw:-0}" -lt 40 ] && [ "${ch:-0}" -lt 40 ]; then pass "pop-out"
-else fail "pop-out" "Long: [$out], window: [${wh:+$wx $wy $ww $wh}], change after closeAll: ${cw:-0}x${ch:-0}"; fi
+if [ -n "${wh:-}" ] && [ "${cw:-0}" -lt 40 ] && [ "${ch:-0}" -lt 40 ]; then pass "pop-out"
+else fail "pop-out" "window: [${wh:+$wx $wy $ww $wh}], change after closeAll: ${cw:-0}x${ch:-0}"; fi
+if [ "$out" = "ok conflicts=0" ]; then pass "pop-out right after typing"
+else fail "pop-out right after typing" "Long: [$out]"; fi
 if [ -n "${OUT:-}" ] && [ -n "${wh:-}" ]; then
     mkdir -p "$OUT"
     img crop pop1 "$wx" "$wy" "$ww" "$wh" "$OUT/notes-window.png"
 fi
+# floating, 900x640 (give or take a pixel), centred on its monitor (the bars' space may shift it a little)
+if [ "${fl:-0}" = 1 ] && [ $(( ${ww:-0} - 900 )) -ge -2 ] && [ $(( ${ww:-0} - 900 )) -le 2 ] &&
+    [ $(( ${wh:-0} - 640 )) -ge -2 ] && [ $(( ${wh:-0} - 640 )) -le 2 ] && [ "${fdx:-999}" -le 80 ] &&
+    [ "${fdy:-999}" -le 80 ]; then
+    pass "the window floats at 900x640, centred"
+else
+    fail "the window floats at 900x640, centred" "floating: [${fl:-}], size: ${ww:-?}x${wh:-?}, off centre by ${fdx:-?},${fdy:-?}"
+fi
+# and it can be resized: larger, then smaller than it opened
+r 'hyprctl dispatch resizewindowpixel "exact 1000 700,title:^quickdock notes\$" > /dev/null' > /dev/null
+sleep 1
+read -r _ _ rw1 rh1 < <(win)
+r 'hyprctl dispatch resizewindowpixel "exact 700 500,title:^quickdock notes\$" > /dev/null' > /dev/null
+sleep 1
+read -r _ _ rw2 rh2 < <(win)
+r 'hyprctl dispatch resizewindowpixel "exact 900 640,title:^quickdock notes\$" > /dev/null; hyprctl dispatch centerwindow > /dev/null' > /dev/null
+sleep 1
+if [ "${rw1:-}x${rh1:-}" = 1000x700 ] && [ "${rw2:-}x${rh2:-}" = 700x500 ]; then pass "the window resizes"
+else fail "the window resizes" "to 1000x700: ${rw1:-?}x${rh1:-?}, to 700x500: ${rw2:-?}x${rh2:-?}"; fi
 
 # --- the key opens the dropdown beside the window, on another note: what is typed lands there
 r 'Q toggle notes' > /dev/null
@@ -669,13 +704,13 @@ r 'Q action notes "trash Longer"' > /dev/null
 sleep 3
 key -- "wintrash"
 out=$(r 'N=$M; W 30 eval "grep -lq wintrash \"\$N\"/*.md"; n=$(ls -A "$N/.trash" | grep -c "^Longer ")
-    echo "trashed=$n in=$(grep -l wintrash "$N"/*.md | xargs -r -n1 basename | tr "\n" " ")"')
+    echo "trashed=$n Longer.md=$(show Longer) in=$(grep -l wintrash "$N"/*.md | xargs -r -n1 basename | tr "\n" " ")"')
 winnote=${out##*in=}
 winnote=${winnote% }
 winnote=${winnote%.md}
 read -r _ _ _ wh2 < <(win)
-if [[ $out == "trashed=1 "* ]] && [ -n "$winnote" ] && [ "$winnote" != "$dropnote" ] && [[ $winnote != *" "* ]] &&
-    [ -n "${wh2:-}" ]; then
+if [[ $out == "trashed=1 Longer.md=(no file) in="* ]] && [ -n "$winnote" ] && [ "$winnote" != "$dropnote" ] &&
+    [ "$winnote" != Longer ] && [[ $winnote != *" "* ]] && [ -n "${wh2:-}" ]; then
     pass "a trash moves the window to another note"
 else
     fail "a trash moves the window to another note" "[$out], the dropdown's note: $dropnote, window: [${wh2:-none}]"
@@ -701,17 +736,15 @@ r 'Q action notes popout' > /dev/null
 sleep 3
 r 'Q action notes "new Lefty"' > /dev/null
 sleep 1.5
-r 'Q toggle notes' > /dev/null
-sleep 2
-key -- "lefty"
-r 'N=$M; W 30 is Lefty lefty' > /dev/null
-r 'Q toggle notes' > /dev/null
-sleep 1.5
 r 'Q action notes "search Lefty"' > /dev/null
 sleep 1.5
 read -r wx wy ww wh < <(win)
+r 'Q toggle notes' > /dev/null
+sleep 2
+# typed in the dropdown, then at once the dropdown closes and the window picks Lefty: well within 700 ms
 if [ -n "${wh:-}" ]; then
-    click $((wx + 100)) $((wy + 72))
+    r "wtype lefty; Q toggle notes; hyprctl dispatch movecursor $((wx + 100)) $((wy + 72)) > /dev/null; sleep 0.2
+        sudo -n ydotool click 0xC0 > /dev/null" > /dev/null
     sleep 1
 fi
 r 'Q action notes "search "' > /dev/null
@@ -721,41 +754,141 @@ r 'Q toggle notes' > /dev/null
 sleep 2
 key -- "righty"
 out=$(r 'N=$M; W 30 eval "grep -lq righty \"\$N\"/*.md"; W 30 is Lefty "lefty moved"
-    echo "Lefty.md=$(show Lefty) in=$(grep -l righty "$N"/*.md | xargs -r -n1 basename | tr "\n" " ")"')
+    echo "Lefty.md=$(show Lefty) $('"$conflicts"') in=$(grep -l righty "$N"/*.md | xargs -r -n1 basename | tr "\n" " ")"')
 r 'Q toggle notes' > /dev/null
 sleep 1.5
 rightnote=${out##*in=}
 rightnote=${rightnote% }
 rightnote=${rightnote%.md}
-if [[ $out == "Lefty.md=lefty moved in="* ]] && [ -n "$rightnote" ] && [ "$rightnote" != Lefty ] &&
+if [[ $out == "Lefty.md=lefty moved conflicts=0 in="* ]] && [ -n "$rightnote" ] && [ "$rightnote" != Lefty ] &&
     [[ $rightnote != *" "* ]]; then
     pass "the dropdown's note goes to the window"
 else
     fail "the dropdown's note goes to the window" "[$out]"
 fi
 
+# --- a rename never takes the title of the other view's note, also one never written: the dropdown is on Fresh,
+# which isn't on disk yet, and the window's note is renamed to Fresh. It becomes Fresh 2; the dropdown keeps Fresh.
+r 'Q action notes "open Fresh"' > /dev/null
+sleep 1.5
+read -r wx wy ww wh < <(win)
+if [ -n "${wh:-}" ]; then
+    click $((wx + 260)) $((wy + 28))
+    sleep 0.5
+    ctrl a
+    key -- "Fresh"
+    r 'wtype -k Return; wtype " w"' > /dev/null
+fi
+sleep 1.5
+r 'Q toggle notes' > /dev/null
+sleep 2
+key -- "fresh"
+r 'Q toggle notes' > /dev/null
+out=$(r 'N=$M; W 30 test -e "$N/Fresh.md"; sleep 1
+    echo "Lefty.md=$(show Lefty) Fresh.md=$(show Fresh) Fresh 2.md=$(show "Fresh 2") $('"$conflicts"')"')
+sleep 1
+if [ "$out" = "Lefty.md=(no file) Fresh.md=fresh Fresh 2.md=lefty moved w conflicts=0" ]; then
+    pass "a rename doesn't take the other view's title"
+else
+    fail "a rename doesn't take the other view's title" "[$out]"
+fi
+
+# --- a window request that waits for a rename goes when the window closes. The window's note is renamed while settle
+# fails (the note stays paused), the window picks the dropdown's note, Fresh (that waits), and the window closes. Once
+# settle gets through, the dropdown still has Fresh: what is typed there lands in it.
+r 'touch "$ST/fail-settle"; : > "$ST/settles"' > /dev/null
+read -r wx wy ww wh < <(win)
+if [ -n "${wh:-}" ]; then
+    click $((wx + 260)) $((wy + 28))
+    sleep 0.5
+    ctrl a
+    key -- "Held"
+    key -k Return
+    sleep 2
+    r 'Q action notes "search Fresh"' > /dev/null
+    sleep 1.5
+    click $((wx + 100)) $((wy + 72))
+    sleep 0.5
+    r 'Q action notes "search "' > /dev/null
+fi
+r 'hyprctl dispatch closewindow "title:^quickdock notes\$" > /dev/null' > /dev/null
+sleep 1
+runs=$(r 'grep -c "" "$ST/settles"')
+r 'rm "$ST/fail-settle"' > /dev/null
+r 'W 300 eval "[ \$(grep -c \"\" \"\$ST/settles\") -gt '"${runs:-0}"' ]"' > /dev/null
+sleep 2
+r 'Q toggle notes' > /dev/null
+sleep 2
+key -- " stays"
+r 'Q toggle notes' > /dev/null
+out=$(r 'N=$M; W 30 is Fresh "fresh stays"; W 30 is Held "lefty moved w"
+    echo "Fresh.md=$(show Fresh) Held.md=$(show Held) Fresh 2.md=$(show "Fresh 2") $('"$conflicts"')"')
+read -r _ _ _ wh4 < <(win)
+sleep 1
+if [ "$out" = "Fresh.md=fresh stays Held.md=lefty moved w Fresh 2.md=(no file) conflicts=0" ] && [ -z "${wh4:-}" ] &&
+    [ "${runs:-0}" -ge 1 ]; then
+    pass "a window's waiting request goes with the window"
+else
+    fail "a window's waiting request goes with the window" "[$out], settle runs before: ${runs:-0}, window: [${wh4:-none}]"
+fi
+
+# --- a bar rebuild while the window is open, right after typing: the widget list loses the widget beside notes, then
+# gets it back. The text is on disk and the log stays clean. Whether the window outlives the rebuild depends on the
+# order Qt destroys and makes the bars' widgets (the core goes with the last one); if it does, it still works.
+r 'Q action notes popout' > /dev/null
+sleep 3
+r 'cp "$CFG" "$ST/dock.json"' > /dev/null
+r 'wtype " rebuilt"; python3 -c "import json, sys
+c = json.load(open(sys.argv[1]))
+w = c[\"widgets\"]
+i = w.index(\"notes\")
+near = [x for x in w[i + 1:i + 2] + w[max(i - 1, 0):i] + w if x not in (\"notes\", \"|\") and not x.startswith(\"@\")]
+w.remove(near[0])
+s = json.dumps(c, indent=2) + \"\\n\"
+with open(sys.argv[1], \"r+\") as f:
+    f.truncate(0)
+    f.write(s)" "$CFG"' > /dev/null
+out=$(r 'N=$M; W 50 is Fresh "fresh stays rebuilt"; echo "Fresh.md=$(show Fresh) $('"$conflicts"')"')
+sleep 3
+read -r _ _ _ wh5 < <(win)
+want="fresh stays rebuilt"
+how=closed
+if [ -n "${wh5:-}" ]; then
+    r 'wtype " after"' > /dev/null
+    want="fresh stays rebuilt after"
+    how=kept
+fi
+after=$(r 'N=$M; W 30 is Fresh "'"$want"'"; show Fresh')
+r 'cat "$ST/dock.json" > "$CFG"; rm "$ST/dock.json"' > /dev/null
+sleep 5
+if [ "$out" = "Fresh.md=fresh stays rebuilt conflicts=0" ] && [ "$after" = "$want" ]; then
+    pass "a bar rebuild with the window open saves (window $how)"
+else
+    fail "a bar rebuild with the window open saves" "[$out], then [$after], window: [${wh5:-none}]"
+fi
+
 logcheck "log clean"
 
 # --- type in the window, closeAll, then SIGTERM at once: closeAll's flush of the window's buffer (no dropdown closes
-# to save it) puts the text on disk, in the note or as a pending save the next start writes. The window is open: the
-# pop-out moves the dropdown's note there and brings it forward.
+# to save it) puts the text on disk, in the note or as a pending save the next start writes. The pop-out opens the
+# window on the dropdown's note, whichever it is after the rebuild.
 r 'Q action notes popout' > /dev/null
 sleep 3
 out=$(r 'wtype " winkept"; Q closeAll; for p in $(dock); do kill -TERM $p; done; sleep 1
-    if grep -qs winkept "$M/'"$rightnote"'.md"; then echo note; elif grep -qs winkept "$PD"/*.json; then echo pending
+    if grep -qs winkept "$M"/*.md; then echo note; elif grep -qs winkept "$PD"/*.json; then echo pending
     else echo none; fi')
 case $out in
     note|pending) pass "window closeAll, then SIGTERM: on disk ($out)";;
-    *) fail "window closeAll, then SIGTERM: on disk" "[$out] $(r 'N=$M; show '"$rightnote")";;
+    *) fail "window closeAll, then SIGTERM: on disk" "[$out]";;
 esac
 r 'W 30 eval "[ -z \"\$(dock)\" ]"; start' > /dev/null
 if ! r up; then
     fail "start after the window's SIGTERM" "the dock does not answer"
 else
     sleep 5
-    out=$(r 'W 30 grep -qs winkept "$M/'"$rightnote"'.md" && echo ok')
+    out=$(r 'W 30 eval "grep -qs winkept \"\$M\"/*.md" && echo ok')
     if [ "$out" = ok ]; then pass "the next start writes the window's text"
-    else fail "the next start writes the window's text" "$rightnote holds [$(r 'N=$M; show '"$rightnote")]"; fi
+    else fail "the next start writes the window's text" "no note holds it"; fi
     r 'Q toggle notes' > /dev/null
     sleep 2
     r 'Q action notes "new Kept"' > /dev/null

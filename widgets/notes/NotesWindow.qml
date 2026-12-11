@@ -12,10 +12,20 @@ FloatingWindow {
     title: "quickdock notes"
     implicitWidth: 900
     implicitHeight: 640
-    minimumSize: Qt.size(520, 320)
+    // Hyprland floats and centres a window whose minimum and maximum sizes are the same when it maps (as the settings
+    // window does). Both are 900x640 until the window has been up a moment; then they make room, so it can be resized.
+    property bool mapped: false
+    minimumSize: mapped ? Qt.size(520, 320) : Qt.size(900, 640)
+    maximumSize: mapped ? Qt.size(16777215, 16777215) : Qt.size(900, 640)
     color: Theme.windowBg
     visible: true
     onVisibleChanged: if (!visible && owner) owner.windowClosed()
+
+    Timer {
+        running: win.backingWindowVisible && !win.mapped
+        interval: 500
+        onTriggered: win.mapped = true
+    }
 
     function focusEditor() {
         pane.focusEditor();

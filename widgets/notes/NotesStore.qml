@@ -29,7 +29,7 @@ import "notes.js" as N
 //   reloaded().
 // - A rename of a note that isn't on disk: a note the buffer never wrote (Scratch before anything was typed) becomes a
 //   new note under the new title (notes.py rename with `create`); a note that was there (deleted or renamed elsewhere
-//   meanwhile) is gone, like a trash.
+//   meanwhile) is gone, like a trash. The new title is never one another buffer holds, written or not (`taken`).
 // - Changes run one at a time, in order. `error`: "Couldn't save" while a change was refused or failed, until a later
 //   change succeeds, the buffers' `unsaved` comes back to 0, a view opens or the folder changes, and while settle
 //   fails; "Couldn't open" after a failed import, until an import succeeds or the folder changes.
@@ -427,7 +427,11 @@ Item {
                 }
                 // create: an open note that was never written; the new title is a new note
                 const create = holders.length > 0 && !holders.some(b => b.existed);
-                d.run(["rename", folder].concat(d.dirs()), { from: from, to: to, pause: pause, create: create }, o => {
+                // the notes the other buffers hold, also ones never written (Scratch): the new title is none of them
+                const taken = store.buffers.filter(b => b && b.title !== "" && b.title !== from
+                    && d.norm(b.folder) === folder).map(b => b.title);
+                const args = { from: from, to: to, pause: pause, create: create, taken: taken };
+                d.run(["rename", folder].concat(d.dirs()), args, o => {
                     if (o && o.ok) {
                         moved(o.title, o.created);
                     } else if (o && o.error === "missing") {
