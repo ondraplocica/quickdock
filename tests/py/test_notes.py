@@ -3,7 +3,7 @@
 Run: python3 -m unittest discover -s tests/py -v
 Each test runs the helper as the dock does (python3 -I, one JSON line on stdin) in a fresh temp dir that is also HOME.
 """
-import json, os, stat, subprocess, sys, tempfile, unittest
+import json, os, stat, subprocess, sys, tempfile, time, unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HELPER = os.path.join(REPO, "widgets", "notes", "notes.py")
@@ -169,6 +169,9 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual(self.cli("bogus", self.d), bad)
         self.assertEqual(self.cli("list"), bad)
         self.assertEqual(self.cli("list", "relative/dir"), bad)
+        self.assertEqual(self.cli("new", self.d, stdin="[" * 200000), bad)          # RecursionError in json
+        self.put("old.md", "hello", base=self.home)                                  # cwd is self.home
+        self.assertEqual(self.cli("import", self.d, "old.md"), bad)
         self.assertEqual(self.files(), [])
 
     def test_paths_stay_in_folder(self):
@@ -192,6 +195,92 @@ class NotesFolder(unittest.TestCase):
         self.assertEqual(self.cli("import", "~/n2", "~/old.md"), {"ok": True, "imported": True})
         self.assertEqual(self.get("Scratch.md", os.path.join(self.home, "n2")), "hello")
         self.assertEqual([x["title"] for x in self.cli("list", "~/n2")["notes"]], ["Scratch"])
+
+    def test_symlinks_are_not_notes(self):
+        # a synced folder could hold x.md -> ~/.ssh/id_rsa: never read it, copy it or move it
+        secret = self.put("secret.txt", "SECRET", base=self.home)
+        os.symlink(secret, os.path.join(self.d, "L.md"))
+        self.put("A.md", "a note")
+        self.assertEqual([x["title"] for x in self.cli("list", self.d)["notes"]], ["A"])
+        self.assertEqual(self.cli("search", self.d, stdin={"query": "SECRET"})["notes"], [])
+        for cmd, arg in (("conflict", {"title": "L"}), ("trash", {"title": "L"}), ("rename", {"from": "L", "to": "M"})):
+            self.assertEqual(self.cli(cmd, self.d, stdin=arg), {"ok": False, "error": "missing"}, cmd)
+        self.assertEqual(self.files(), ["A.md", "L.md"])
+        # a .trash that is a link to elsewhere is not used
+        elsewhere = os.path.join(self.home, "elsewhere")
+        os.mkdir(elsewhere)
+        os.symlink(elsewhere, os.path.join(self.d, ".trash"))
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "A"}), {"ok": False, "error": "io"})
+        self.assertEqual(self.files(elsewhere), [])
+        for root, _, names in os.walk(self.d):
+            for n in names:
+                p = os.path.join(root, n)
+                if not os.path.islink(p):
+                    self.assertNotIn("SECRET", self.get(n, root), p)
+
+    def test_list_skips_names_that_are_not_utf8(self):
+        # they come back as surrogate escapes, and Qt can't open them by that name
+        os.close(os.open(os.path.join(os.fsencode(self.d), b"bad\xff.md"), os.O_WRONLY | os.O_CREAT, 0o600))
+        self.put("A.md", "a note")
+        self.assertEqual([x["title"] for x in self.cli("list", self.d)["notes"]], ["A"])
+        self.assertEqual([x["title"] for x in self.cli("search", self.d, stdin={"query": "bad"})["notes"]], [])
+
+    def test_new_replaces_invisible_characters(self):
+        # zero-width and direction-changing characters become -, the emoji joiner U+200D stays
+        given = "a​b‌c‎d‏e﻿f‪g‮h⁦i⁩j k l \U0001F469‍\U0001F4BB"
+        want = "a-b-c-d-e-f-g-h-i-j-k-l \U0001F469‍\U0001F4BB"
+        self.assertEqual(self.cli("new", self.d, stdin={"title": given}), {"ok": True, "title": want})
+
+    def test_rename_keeps_own_name(self):
+        self.put("B.md", "b")
+        self.put("B 2.md", "b2")
+        self.put("Untitled.md", "u")
+        self.put("Untitled 2.md", "u2")
+        self.put(" lead.md", "lead")
+        for old, new in (("B 2", "B"), ("Untitled 2", ""), (" lead", " lead")):
+            self.assertEqual(self.cli("rename", self.d, stdin={"from": old, "to": new}), {"ok": True, "title": old}, old)
+        self.assertEqual(self.files(), [" lead.md", "B 2.md", "B.md", "Untitled 2.md", "Untitled.md"])
+
+    def test_import_skips_after_trash(self):
+        # a trashed Scratch must not come back on the next start
+        old = self.put("old.md", "hello", base=self.home)
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": True})
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "Scratch"}), {"ok": True})
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": False})
+        self.assertEqual(self.files(), [".trash"])
+
+    def test_trash_never_overwrites(self):
+        # the time stamp has one-second steps: seed the next few seconds so every trash below collides
+        t = os.path.join(self.d, ".trash")
+        now = time.time()
+        seeded = ["A %s.md" % time.strftime("%Y-%m-%d %H%M%S", time.localtime(now + s)) for s in range(-1, 4)]
+        for n in seeded:
+            self.put(n, "seeded", base=t)
+        self.put("A.md", "first")
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "A"}), {"ok": True})
+        self.put("A.md", "second")
+        self.assertEqual(self.cli("trash", self.d, stdin={"title": "A"}), {"ok": True})
+        self.assertEqual(self.files(), [".trash"])
+        self.assertEqual(len(self.files(t)), len(seeded) + 2)
+        self.assertEqual(sorted(self.get(n, t) for n in self.files(t)), ["first", "second"] + ["seeded"] * len(seeded))
+
+    def test_conflict_never_overwrites(self):
+        self.put("A.md", "theirs")
+        a = self.cli("conflict", self.d, stdin={"title": "A"})["title"]
+        b = self.cli("conflict", self.d, stdin={"title": "A"})["title"]
+        self.assertNotEqual(a, b)
+        self.assertEqual((self.get(a + ".md"), self.get(b + ".md")), ("theirs", "theirs"))
+
+    def test_import_and_conflict_copy_big_files(self):
+        # blank for more than one read chunk, then text; copied byte for byte
+        data = b" \n" * 600000 + "č".encode() * 1500000
+        old = self.put("old.md", data, base=self.home)
+        self.assertEqual(self.cli("import", self.d, old), {"ok": True, "imported": True})
+        with open(os.path.join(self.d, "Scratch.md"), "rb") as f:
+            self.assertEqual(f.read(), data)
+        c = self.cli("conflict", self.d, stdin={"title": "Scratch"})["title"]
+        with open(os.path.join(self.d, c + ".md"), "rb") as f:
+            self.assertEqual(f.read(), data)
 
 
 if __name__ == "__main__":
