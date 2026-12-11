@@ -10,13 +10,25 @@
                                                         file has text
   notes.py conflict <folder>   stdin {"title"}       -> {"ok", "title"}   copies the file on disk to
                                                         "<title> (conflict YYYY-MM-DD HHMM).md" and returns that title
+  notes.py read <folder>       stdin {"title"}       -> {"ok", "text", "hash"}   hash: md5 hex of the file's bytes;
+                                                        "not-a-note" for a link or anything else that isn't a regular
+                                                        file, "not-utf8" for text that isn't UTF-8
+  notes.py commit <pendingdir> [<key>]               -> one key: {"ok", "hash", "conflict": <title> | null}
+                                                        all keys: {"ok", "failed": <keys left with an error>}
+NoteBuffer saves an open note by writing <pendingdir>/<key>.<seq>.json = {"folder", "title", "text", "base"} first;
+commit then writes them, oldest seq first, holding <key>.lock. key = md5 hex of folder + "/" + title, seq =
+<13-digit ms>-<6-digit counter>, base = hash of the version the buffer last read or saved (null: none). For each: a
+target that isn't a regular file -> "not-a-note", the pending file is kept and the key stops there; the text already on
+disk -> nothing to write; a disk version other than base -> conflict copy of it first; then a temp file in the folder,
+fsync, os.replace, and only then the pending file goes. A failed write -> "io", the pending file kept. A pending file
+that doesn't parse or doesn't match its key is renamed to *.bad and skipped. pendingdir is created with mode 0700.
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
 Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
 count: a synced folder could hold a link to a private file. Paths must be absolute and may start with ~.
-stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "io"}.
+stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "not-a-note" | "not-utf8" | "io"}.
 """
-import codecs, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
+import codecs, errno, fcntl, hashlib, io, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
 from typing import NoReturn
 
 READ_MAX = 2 * 1024 * 1024        # list and search read at most this much of each file
@@ -29,10 +41,16 @@ NAME_MAX = 255
 OPEN_BOX = re.compile(r"[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \]")
 # A code fence, as fenceOn in notes.js: up to 3 spaces, 3 or more backticks or tildes, then the rest of the line.
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+KEY = re.compile(r"[0-9a-f]{32}")
+PENDING = re.compile(r"([0-9a-f]{32})\.([0-9]{13}-[0-9]{6})\.json")       # <key>.<seq>.json
 # Invisible or direction-changing characters a title must not hide: zero-width space and non-joiner, LRM, RLM, BOM,
 # bidi embeddings, overrides and isolates, line and paragraph separators. U+200D stays: emoji sequences use it.
 INVISIBLE = frozenset("​‌‎‏﻿  " + "".join(map(chr, range(0x202A, 0x202F)))
                       + "".join(map(chr, range(0x2066, 0x206A))))
+
+
+class NotANote(OSError):
+    """Something other than a regular file (a link, a folder, a FIFO, ...) has a note's name."""
 
 
 def out(o) -> NoReturn:
@@ -108,12 +126,21 @@ def _folder(arg):
     return f
 
 
-def _note(folder, title):
-    """Path of an existing note. Titles from callers are names, never paths; a link is not a note."""
-    if not isinstance(title, str) or not title or "/" in title or "\0" in title or title.startswith(".") \
-            or not _utf8(title):
+def _title_ok(title):
+    """Titles from callers are names, never paths."""
+    return isinstance(title, str) and bool(title) and "/" not in title and "\0" not in title \
+        and not title.startswith(".") and _utf8(title)
+
+
+def _name(folder, title):
+    if not _title_ok(title):
         fail("bad-input")
-    p = os.path.join(folder, title + ".md")
+    return os.path.join(folder, title + ".md")
+
+
+def _note(folder, title):
+    """Path of an existing note; a link is not a note."""
+    p = _name(folder, title)
     try:
         if stat.S_ISREG(os.lstat(p).st_mode):
             return p
@@ -125,10 +152,15 @@ def _note(folder, title):
 def _open_note(path):
     """A note opened for reading: never through a link (O_NOFOLLOW), and never a FIFO or device swapped in after the
     check (O_NONBLOCK, then fstat)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise NotANote(path) from None
+        raise
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError("not a regular file: " + path)
+            raise NotANote(path)
         return os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
@@ -146,11 +178,15 @@ def _stdin(*keys):
     return [j[k] for k in keys]
 
 
-def _copy_new(path, src):
-    """Copies the open file src to path through a hidden temp file in the same folder, then os.replace."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".tmp")
+def _copy_new(path, src, mode=None):
+    """Copies the open file src to path through a hidden temp file in the same folder (mode 0600, or `mode`), then
+    os.replace, which replaces a link at path instead of writing through it."""
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
             shutil.copyfileobj(src, f)
             f.flush()
             os.fsync(f.fileno())
@@ -161,6 +197,37 @@ def _copy_new(path, src):
         except OSError:
             pass
         raise
+    try:                               # the rename itself survives a power cut only once the folder is synced
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def _md5(data):
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def _disk(path):
+    """(bytes, permission bits) of the note at path, or None if there is none. NotANote if something else is there."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        raise NotANote(path)
+    try:
+        with _open_note(path) as f:
+            return f.read(), stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o777
+    except FileNotFoundError:          # gone meanwhile
+        return None
+
+
+def _conflict_name(folder, title):
+    return _free(folder, title, " (conflict %s)" % time.strftime("%Y-%m-%d %H%M"))
 
 
 def _has_text(f):
@@ -301,9 +368,97 @@ def cmd_import(folder, oldfile):
 def cmd_conflict(folder):
     [title] = _stdin("title")
     with _open_note(_note(folder, title)) as f:
-        name = _free(folder, title, " (conflict %s)" % time.strftime("%Y-%m-%d %H%M"))
+        name = _conflict_name(folder, title)
         _copy_new(os.path.join(folder, name + ".md"), f)
     out({"ok": True, "title": name})
+
+
+def cmd_read(folder):
+    [title] = _stdin("title")
+    try:
+        found = _disk(_name(folder, title))
+    except NotANote:
+        fail("not-a-note")
+    if found is None:
+        fail("missing")
+    try:
+        text = found[0].decode("utf-8")
+    except UnicodeDecodeError:
+        fail("not-utf8")
+    out({"ok": True, "text": text, "hash": _md5(found[0])})
+
+
+def _pending(path, key):
+    """(folder, title, text as UTF-8 bytes, base) of a pending save; None if it doesn't parse or doesn't match key."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        j = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(j, dict):
+        return None
+    folder, title, text, base = j.get("folder"), j.get("title"), j.get("text"), j.get("base")
+    if not (isinstance(folder, str) and os.path.isabs(folder) and "\0" not in folder and _title_ok(title)
+            and isinstance(text, str) and (base is None or isinstance(base, str))):
+        return None
+    try:
+        if _md5((folder + "/" + title).encode("utf-8")) != key:
+            return None
+    except UnicodeEncodeError:
+        return None
+    return folder, title, text.encode("utf-8", "replace"), base
+
+
+def _commit_key(pdir, key):
+    """Commits the pending saves of one note, oldest first, holding <key>.lock; returns the output object."""
+    lock = None
+    try:
+        lock = os.open(os.path.join(pdir, key + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        names = sorted((m[2], n) for n in os.listdir(pdir) if (m := PENDING.fullmatch(n)) and m[1] == key)
+        done, conflict = None, None
+        for _, name in names:
+            p = os.path.join(pdir, name)
+            save = _pending(p, key)
+            if save is None:
+                os.replace(p, p + ".bad")
+                continue
+            folder, title, data, base = save
+            target = os.path.join(folder, title + ".md")
+            try:
+                found = _disk(target)
+            except NotANote:
+                return {"ok": False, "error": "not-a-note"}
+            h = _md5(data)
+            if found is None or _md5(found[0]) != h:
+                if found is not None and _md5(found[0]) != base:
+                    conflict = _conflict_name(folder, title)
+                    _copy_new(os.path.join(folder, conflict + ".md"), io.BytesIO(found[0]))
+                if not os.path.isdir(folder):
+                    os.makedirs(folder, mode=0o700, exist_ok=True)
+                    os.chmod(folder, 0o700)
+                _copy_new(target, io.BytesIO(data), found[1] if found else None)
+            os.unlink(p)
+            done = h
+        return {"ok": True, "hash": done, "conflict": conflict}
+    except OSError:
+        return {"ok": False, "error": "io"}
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def cmd_commit(pdir, key):
+    if key is not None and not KEY.fullmatch(key):
+        fail("bad-input")
+    if not os.path.isdir(pdir):
+        os.makedirs(pdir, mode=0o700, exist_ok=True)
+        os.chmod(pdir, 0o700)
+    if key is not None:
+        out(_commit_key(pdir, key))
+    keys = sorted({m[1] for n in os.listdir(pdir) if (m := PENDING.fullmatch(n))})
+    out({"ok": True, "failed": sum(not _commit_key(pdir, k)["ok"] for k in keys)})
 
 
 COMMANDS = {"list": cmd_list, "search": cmd_search, "new": cmd_new, "rename": cmd_rename, "trash": cmd_trash,
@@ -314,6 +469,10 @@ def main(a):
     try:
         if len(a) == 3 and a[0] == "import":
             cmd_import(_folder(a[1]), a[2])
+        elif len(a) in (2, 3) and a[0] == "commit":
+            cmd_commit(_abspath(a[1]), a[2] if len(a) == 3 else None)
+        elif len(a) == 2 and a[0] == "read":       # a read never creates the folder
+            cmd_read(_abspath(a[1]))
         elif len(a) == 2 and a[0] in COMMANDS:
             COMMANDS[a[0]](_folder(a[1]))
         else:
