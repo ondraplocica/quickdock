@@ -12,26 +12,38 @@
                                                         "<title> (conflict YYYY-MM-DD HHMM).md" and returns that title
   notes.py read <folder>       stdin {"title"}       -> {"ok", "text", "hash"}   hash: md5 hex of the file's bytes;
                                                         "not-a-note" for a link or anything else that isn't a regular
-                                                        file, "not-utf8" for text that isn't UTF-8
-  notes.py commit <pendingdir> [<key>]               -> one key: {"ok", "hash", "conflict": <title> | null}
+                                                        file, "not-utf8" for text that isn't UTF-8, "too-big" over 2 MB
+  notes.py commit <pendingdir> [<pendingdir2>] [<key>]
+                                                     -> one key: {"ok", "hash", "conflict": <title> | null}; a failure
+                                                        also has "text", the newest pending text of the note
                                                         all keys: {"ok", "failed": <keys left with an error>}
+  notes.py commit-stdin <folder>  stdin {"folder", "title", "text", "base"}  -> {"ok", "hash", "conflict"}
+                                                        one save as commit writes it, with no pending file and no lock:
+                                                        for when NoteBuffer can't write its pending folder
 NoteBuffer saves an open note by writing <pendingdir>/<key>.<seq>.json = {"folder", "title", "text", "base"} first;
-commit then writes them, oldest seq first, holding <key>.lock. key = md5 hex of folder + "/" + title, seq =
-<13-digit ms>-<6-digit counter>, base = hash of the version the buffer last read or saved (null: none). For each: a
-target that isn't a regular file -> "not-a-note", the pending file is kept and the key stops there; the text already on
-disk -> nothing to write; a disk version other than base -> conflict copy of it first; then a temp file in the folder,
-fsync, os.replace, and only then the pending file goes. A failed write -> "io", the pending file kept. A pending file
-that doesn't parse or doesn't match its key is renamed to *.bad and skipped. pendingdir is created with mode 0700.
+commit then writes them oldest seq first, holding <key>.lock (an empty file that stays) in each folder; a folder that
+can't take the lock and holds none of the note's saves is skipped. A second folder holds what a buffer saved on
+destruction while the first couldn't be written; a folder that doesn't exist and can't be made holds nothing.
+key = md5 hex of folder + "/" + title, seq = <13-digit ms>-<6-digit counter>, base = hash of the version the buffer
+last read or saved (null: none). For each save: a target that isn't a regular file -> "not-a-note", and a missing
+folder while base isn't null (a volume that isn't mounted?) -> "missing": the pending file is kept and the key stops
+there; the text already on disk -> nothing to write; a note without write permission -> "io"; a disk version other
+than base -> conflict copy of it first; then the temp file .<key>.<random>.tmp in the folder (removing any a killed run
+left), fsync and os.replace. If the note changed after the check, the save starts again from the check instead. Only
+then the pending file goes. A failed write -> "io", the pending file kept. A pending file that doesn't parse or
+doesn't match its key is renamed to *.bad and skipped. Pending folders are made with mode 0700, or set to it.
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
 Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
 count: a synced folder could hold a link to a private file. Paths must be absolute and may start with ~.
-stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "not-a-note" | "not-utf8" | "io"}.
+stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "not-a-note" | "not-utf8" | "too-big"
+| "io"}.
 """
 import codecs, errno, fcntl, hashlib, io, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
 from typing import NoReturn
 
-READ_MAX = 2 * 1024 * 1024        # list and search read at most this much of each file
+READ_MAX = 2 * 1024 * 1024        # list and search read at most this much of each file; read refuses more
+TRIES = 5                         # a commit gives up ("io") on a note that changes under it this many times
 SNIPPET = 80
 TITLE_CHARS = 120
 TITLE_BYTES = 200                 # leaves room in the 255-byte file name for " (conflict ...)" or a trash time stamp
@@ -51,6 +63,18 @@ INVISIBLE = frozenset("​‌‎‏﻿  " + "".join(map(chr, range(0x202A, 0
 
 class NotANote(OSError):
     """Something other than a regular file (a link, a folder, a FIFO, ...) has a note's name."""
+
+
+class TooBig(OSError):
+    """A note longer than READ_MAX."""
+
+
+class Gone(OSError):
+    """The folder of a note that was read before is missing."""
+
+
+def _before_replace(path):
+    """Runs right before a commit replaces the note at path. Tests use it to change the note at that moment."""
 
 
 def out(o) -> NoReturn:
@@ -178,11 +202,12 @@ def _stdin(*keys):
     return [j[k] for k in keys]
 
 
-def _copy_new(path, src, mode=None):
-    """Copies the open file src to path through a hidden temp file in the same folder (mode 0600, or `mode`), then
-    os.replace, which replaces a link at path instead of writing through it."""
+def _copy_new(path, src, mode=None, prefix=".", ready=None):
+    """Copies the open file src to path through a hidden temp file <prefix><random>.tmp in the same folder (mode 0600,
+    or `mode`), then os.replace, which replaces a link at path instead of writing through it. `ready` runs right
+    before the replace; if it returns False, path stays as it is and so does the result, False."""
     folder = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".", suffix=".tmp")
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=prefix, suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             if mode is not None:
@@ -190,6 +215,9 @@ def _copy_new(path, src, mode=None):
             shutil.copyfileobj(src, f)
             f.flush()
             os.fsync(f.fileno())
+        if ready is not None and not ready():
+            os.unlink(tmp)
+            return False
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -205,14 +233,16 @@ def _copy_new(path, src, mode=None):
             os.close(dfd)
     except OSError:
         pass
+    return True
 
 
 def _md5(data):
     return hashlib.md5(data, usedforsecurity=False).hexdigest()
 
 
-def _disk(path):
-    """(bytes, permission bits) of the note at path, or None if there is none. NotANote if something else is there."""
+def _disk(path, limit=None):
+    """(bytes, permission bits) of the note at path, or None if there is none. NotANote if something else is there,
+    TooBig if it is longer than `limit` bytes."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -221,9 +251,23 @@ def _disk(path):
         raise NotANote(path)
     try:
         with _open_note(path) as f:
-            return f.read(), stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o777
+            if limit is not None and os.fstat(f.fileno()).st_size > limit:
+                raise TooBig(path)
+            data = f.read() if limit is None else f.read(limit + 1)
+            if limit is not None and len(data) > limit:          # grew meanwhile
+                raise TooBig(path)
+            return data, stat.S_IMODE(os.fstat(f.fileno()).st_mode) & 0o777
     except FileNotFoundError:          # gone meanwhile
         return None
+
+
+def _seen(path):
+    """What shows that the file at path changed: (inode, size, mtime, ctime), or None while it is missing."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def _conflict_name(folder, title):
@@ -376,9 +420,11 @@ def cmd_conflict(folder):
 def cmd_read(folder):
     [title] = _stdin("title")
     try:
-        found = _disk(_name(folder, title))
+        found = _disk(_name(folder, title), READ_MAX)
     except NotANote:
         fail("not-a-note")
+    except TooBig:
+        fail("too-big")
     if found is None:
         fail("missing")
     try:
@@ -388,14 +434,9 @@ def cmd_read(folder):
     out({"ok": True, "text": text, "hash": _md5(found[0])})
 
 
-def _pending(path, key):
-    """(folder, title, text as UTF-8 bytes, base) of a pending save; None if it doesn't parse or doesn't match key."""
-    with open(path, "rb") as f:
-        raw = f.read()
-    try:
-        j = json.loads(raw.decode("utf-8"))
-    except (ValueError, RecursionError):
-        return None
+def _save(j):
+    """(key, folder, title, text as UTF-8 bytes, base) of a save {"folder", "title", "text", "base"}; None if it isn't
+    one."""
     if not isinstance(j, dict):
         return None
     folder, title, text, base = j.get("folder"), j.get("title"), j.get("text"), j.get("base")
@@ -403,62 +444,168 @@ def _pending(path, key):
             and isinstance(text, str) and (base is None or isinstance(base, str))):
         return None
     try:
-        if _md5((folder + "/" + title).encode("utf-8")) != key:
-            return None
+        key = _md5((folder + "/" + title).encode("utf-8"))
     except UnicodeEncodeError:
         return None
-    return folder, title, text.encode("utf-8", "replace"), base
+    return key, folder, title, text.encode("utf-8", "replace"), base
 
 
-def _commit_key(pdir, key):
-    """Commits the pending saves of one note, oldest first, holding <key>.lock; returns the output object."""
-    lock = None
+def _pending(path, key):
+    """The save in a pending file, as _save gives it; None if it doesn't parse or doesn't match key."""
+    with open(path, "rb") as f:
+        raw = f.read()
     try:
-        lock = os.open(os.path.join(pdir, key + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        names = sorted((m[2], n) for n in os.listdir(pdir) if (m := PENDING.fullmatch(n)) and m[1] == key)
-        done, conflict = None, None
-        for _, name in names:
-            p = os.path.join(pdir, name)
-            save = _pending(p, key)
-            if save is None:
-                os.replace(p, p + ".bad")
-                continue
-            folder, title, data, base = save
-            target = os.path.join(folder, title + ".md")
+        save = _save(json.loads(raw.decode("utf-8")))
+    except (ValueError, RecursionError):
+        return None
+    return save if save and save[0] == key else None
+
+
+def _sweep(folder, key):
+    """Removes the temp files a killed commit of this note left behind."""
+    for n in os.listdir(folder):
+        if n.startswith("." + key + ".") and n.endswith(".tmp"):
             try:
-                found = _disk(target)
-            except NotANote:
-                return {"ok": False, "error": "not-a-note"}
-            h = _md5(data)
-            if found is None or _md5(found[0]) != h:
-                if found is not None and _md5(found[0]) != base:
-                    conflict = _conflict_name(folder, title)
-                    _copy_new(os.path.join(folder, conflict + ".md"), io.BytesIO(found[0]))
-                if not os.path.isdir(folder):
-                    os.makedirs(folder, mode=0o700, exist_ok=True)
-                    os.chmod(folder, 0o700)
-                _copy_new(target, io.BytesIO(data), found[1] if found else None)
-            os.unlink(p)
-            done = h
-        return {"ok": True, "hash": done, "conflict": conflict}
+                os.unlink(os.path.join(folder, n))
+            except OSError:
+                pass
+
+
+def _write(key, folder, title, data, base):
+    """Writes one save by the rules above; returns the title of the conflict copy it made, or None."""
+    target = os.path.join(folder, title + ".md")
+    conflict = None
+    for _ in range(TRIES):
+        seen = _seen(target)
+        found = _disk(target)
+        if found is not None and _md5(found[0]) == _md5(data):
+            return conflict
+        if found is None and not os.path.isdir(folder):
+            if base is not None:
+                raise Gone(folder)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            os.chmod(folder, 0o700)
+        if found is not None and not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, "read-only note", target)
+        if found is not None and _md5(found[0]) != base:
+            conflict = _conflict_name(folder, title)
+            _copy_new(os.path.join(folder, conflict + ".md"), io.BytesIO(found[0]))
+        _sweep(folder, key)
+
+        def unchanged():
+            _before_replace(target)
+            return _seen(target) == seen
+        if _copy_new(target, io.BytesIO(data), found[1] if found else None, "." + key + ".", unchanged):
+            return conflict
+    raise OSError(errno.EAGAIN, "the note keeps changing", target)
+
+
+def _keys(pdir, key=None):
+    """[(seq, name)] of the pending files in pdir for key, or for every key if None; oldest first."""
+    return sorted((m[2], n) for n in os.listdir(pdir) if (m := PENDING.fullmatch(n)) and key in (None, m[1]))
+
+
+def _saves(pdirs, key, aside=True):
+    """[(path, save)] of one note's pending saves in all folders, oldest first; a file that doesn't hold one is renamed
+    to *.bad (`aside`) or skipped."""
+    found = []
+    for i, pdir in enumerate(pdirs):
+        found += [(seq, i, os.path.join(pdir, name)) for seq, name in _keys(pdir, key)]
+    saves = []
+    for _, _, p in sorted(found):
+        save = _pending(p, key)
+        if save is not None:
+            saves.append((p, save))
+        elif aside:
+            os.replace(p, p + ".bad")
+    return saves
+
+
+def _newest(pdirs, key):
+    """The newest pending text of a note, or None."""
+    try:
+        saves = _saves(pdirs, key, aside=False)
+        return saves[-1][1][3].decode("utf-8") if saves else None
     except OSError:
-        return {"ok": False, "error": "io"}
+        return None
+
+
+def _commit_key(pdirs, key):
+    """Commits the pending saves of one note in all folders, oldest first, holding <key>.lock in each folder; returns
+    the output object."""
+    locks = []
+    try:
+        if not any(_keys(pdir, key) for pdir in pdirs):
+            return {"ok": True, "hash": None, "conflict": None}
+        for pdir in pdirs:                                   # always in the same order: two runs can't deadlock
+            try:
+                locks.append(os.open(os.path.join(pdir, key + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
+                                     0o600))
+            except OSError:
+                if _keys(pdir, key):
+                    raise
+                continue               # read-only: no run can lock it, nor leave a save of this note in it
+            fcntl.flock(locks[-1], fcntl.LOCK_EX)
+        saves = _saves(pdirs, key)                           # listed again: a run this one waited for took some
+        done, conflict = None, None
+        for p, save in saves:
+            conflict = _write(*save) or conflict
+            os.unlink(p)
+            done = _md5(save[3])
+        return {"ok": True, "hash": done, "conflict": conflict}
+    except OSError as e:
+        r = {"ok": False, "error": "not-a-note" if isinstance(e, NotANote) else "missing" if isinstance(e, Gone)
+             else "io"}
+        newest = _newest(pdirs, key)
+        return r if newest is None else dict(r, text=newest)
     finally:
-        if lock is not None:
+        for lock in locks:
             os.close(lock)
 
 
-def cmd_commit(pdir, key):
-    if key is not None and not KEY.fullmatch(key):
-        fail("bad-input")
+def _private(pdir):
+    """(device, inode) of a pending folder, created with mode 0700 if missing and made 0700 if others can read it; None
+    if it is missing and can't be made."""
     if not os.path.isdir(pdir):
-        os.makedirs(pdir, mode=0o700, exist_ok=True)
-        os.chmod(pdir, 0o700)
+        try:
+            os.makedirs(pdir, mode=0o700, exist_ok=True)
+            os.chmod(pdir, 0o700)
+        except OSError:
+            return None
+    st = os.stat(pdir)
+    if st.st_mode & 0o077:
+        try:
+            os.chmod(pdir, 0o700)
+        except OSError:
+            pass
+    return st.st_dev, st.st_ino
+
+
+def cmd_commit(pdirs, key):
+    ids = [_private(pdir) for pdir in pdirs]
+    if len(set(ids) - {None}) < len(ids) - ids.count(None):      # one folder twice: its lock would block itself
+        fail("bad-input")
+    pdirs = [pdir for pdir, i in zip(pdirs, ids) if i is not None]
     if key is not None:
-        out(_commit_key(pdir, key))
-    keys = sorted({m[1] for n in os.listdir(pdir) if (m := PENDING.fullmatch(n))})
-    out({"ok": True, "failed": sum(not _commit_key(pdir, k)["ok"] for k in keys)})
+        out(_commit_key(pdirs, key))
+    keys = sorted({PENDING.fullmatch(n)[1] for pdir in pdirs for _, n in _keys(pdir)})
+    out({"ok": True, "failed": sum(not _commit_key(pdirs, k)["ok"] for k in keys)})
+
+
+def cmd_commit_stdin(folder):
+    try:
+        save = _save(json.loads(sys.stdin.buffer.readline().decode("utf-8")))
+    except Exception:                  # also RecursionError from deeply nested input
+        fail("bad-input")
+    if save is None or save[1] != folder:
+        fail("bad-input")
+    try:
+        conflict = _write(*save)
+    except NotANote:
+        fail("not-a-note")
+    except Gone:
+        fail("missing")
+    out({"ok": True, "hash": _md5(save[3]), "conflict": conflict})
 
 
 COMMANDS = {"list": cmd_list, "search": cmd_search, "new": cmd_new, "rename": cmd_rename, "trash": cmd_trash,
@@ -469,8 +616,13 @@ def main(a):
     try:
         if len(a) == 3 and a[0] == "import":
             cmd_import(_folder(a[1]), a[2])
-        elif len(a) in (2, 3) and a[0] == "commit":
-            cmd_commit(_abspath(a[1]), a[2] if len(a) == 3 else None)
+        elif len(a) >= 2 and a[0] == "commit":
+            dirs, key = (a[1:-1], a[-1]) if KEY.fullmatch(a[-1]) else (a[1:], None)
+            if not 1 <= len(dirs) <= 2:
+                fail("bad-input")
+            cmd_commit([_abspath(d) for d in dirs], key)
+        elif len(a) == 2 and a[0] == "commit-stdin":
+            cmd_commit_stdin(_abspath(a[1]))
         elif len(a) == 2 and a[0] == "read":       # a read never creates the folder
             cmd_read(_abspath(a[1]))
         elif len(a) == 2 and a[0] in COMMANDS:

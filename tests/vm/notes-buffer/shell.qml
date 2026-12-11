@@ -4,7 +4,8 @@ import Quickshell.Io
 import "widgets/notes"
 
 // Test scene for NoteBuffer (test VM only): two buffers on <NB_DIR>/T.md, driven over ipc by tests/vm/notes-buffer.sh.
-// Run: NB_DIR=<notes folder> NB_PENDING=<pending folder> quickshell -p <repo>/tests/vm/notes-buffer
+// Run: NB_DIR=<notes folder> NB_PENDING=<pending folder> [NB_RUNTIME=<runtime pending folder>] \
+//      quickshell -p <repo>/tests/vm/notes-buffer
 // `core` and `widgets/notes` here are symlinks into the repo, laid out like the repo so that NoteBuffer's own import of
 // ../../core and its path to notes.py resolve: Quickshell does not load imports from outside the shell's folder.
 ShellRoot {
@@ -15,8 +16,11 @@ ShellRoot {
     Item { id: holder }
     Component { id: bufComp; NoteBuffer {} }
     function make(title) {
-        return bufComp.createObject(holder, {
-            folder: Quickshell.env("NB_DIR"), title: title, pendingDir: Quickshell.env("NB_PENDING"), launch: root.detach });
+        const props = { folder: Quickshell.env("NB_DIR"), title: title, pendingDir: Quickshell.env("NB_PENDING"),
+            launch: root.detach };
+        // not XDG_RUNTIME_DIR itself: quickshell keeps its ipc sockets there
+        if (Quickshell.env("NB_RUNTIME")) props.runtimeDir = Quickshell.env("NB_RUNTIME");
+        return bufComp.createObject(holder, props);
     }
     Component.onCompleted: bufs = [make("T"), make("T")]
 
@@ -33,6 +37,7 @@ ShellRoot {
         function dirty(i: int): bool { return root.bufs[i].dirty; }
         function ready(i: int): bool { return root.bufs[i].ready; }
         function error(i: int): string { return root.bufs[i].error; }
+        function unsaved(i: int): int { return root.bufs[i].unsaved; }
         function md5(t: string): string { return Qt.md5(t); }
     }
 }

@@ -4,7 +4,8 @@
 # Starts tests/vm/notes-buffer on the VM (buffers 0 and 1 on T.md in a new, empty notes folder), drives it over ipc and
 # from the shell, and prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the scene's log
 # (~/notes-buffer.log on the VM). Exits 1 if anything failed. Only the scene's own quickshell is started and stopped.
-# The scene runs with a python3 stub first in PATH that sleeps 3 s while the flag file $SLOW exists.
+# The scene runs with a python3 stub first in PATH that sleeps 3 s while the flag file $SLOW exists. Cases that make the
+# pending folder read-only leave FileView warnings in the log; the log check allows those.
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
 set -uo pipefail
@@ -20,10 +21,10 @@ kill_scene() {
         done; true"
 }
 
-# B: everything of this run; D: the notes folder; P: the pending folder (the helper creates it)
+# B: everything of this run; D: the notes folder; P: the pending folder (the helper creates it); R: the runtime one
 B=$("$VM" run 'mkdir -p "$HOME/.cache" && mktemp -d "$HOME/.cache/notes-buffer.XXXXXX"')
 [ -n "$B" ] || { echo "FAIL start: no temp folder on the VM"; exit 1; }
-D=$B/notes P=$B/pending
+D=$B/notes P=$B/pending R=$B/run
 trap 'kill_scene; "$VM" run "chmod -R u+rwx \"$B\"; rm -rf \"$B\""' EXIT
 py=$("$VM" run 'command -v python3')
 "$VM" run "mkdir -p '$D' '$B/bin' && cat > '$B/bin/python3' && chmod +x '$B/bin/python3'" <<EOF
@@ -31,20 +32,32 @@ py=$("$VM" run 'command -v python3')
 [ -e "\$NB_SLOW" ] && sleep 3
 exec $py "\$@"
 EOF
+"$VM" run "cat > '$B/hold' && chmod +x '$B/hold'" <<EOF
+#!$py
+# hold <lock file> <flag>: takes the flock, creates the flag, and keeps the lock until the flag is removed
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+while os.path.exists(sys.argv[2]):
+    time.sleep(0.01)
+EOF
 
 # r '<cmd>': runs cmd on the VM in the notes folder and prints its output. There: Q = `quickshell ipc ... call nb`;
-# W <tenths> <cmd...> waits until cmd succeeds; K <title> = the note's pending key; $P, $SLOW, $OPEN, $SAVE.
+# W <tenths> <cmd...> waits until cmd succeeds; K <title> = the note's pending key; H <lock> <flag> holds the lock
+# until the flag file is removed; $P, $R, $SLOW, $FLAG, $OPEN, $SAVE.
 pre="Q() { quickshell ipc -p \$HOME/$SCENE call nb \"\$@\" 2>&1; }
     W() { local i; for i in \$(seq \"\$1\"); do \"\${@:2}\" && return 0; sleep 0.1; done; return 1; }
     K() { printf %s \"$D/\$1\" | md5sum | cut -c1-32; }
-    P='$P'; SLOW='$B/slow'; OPEN=\"Couldn't open\"; SAVE=\"Couldn't save\"; cd '$D' || exit 1;"
+    H() { '$B/hold' \"\$1\" \"\$2\" > /dev/null 2>&1 < /dev/null & W 50 test -e \"\$2\"; }
+    P='$P'; R='$R'; SLOW='$B/slow'; FLAG='$B/flag'; OPEN=\"Couldn't open\"; SAVE=\"Couldn't save\"; cd '$D' || exit 1;"
 r() { "$VM" run "$pre $1" 2>&1; }
 check() {   # check <case> <expected> <got>
     if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected [$2], got [$3]"; failed=1; fi
 }
 
 kill_scene
-"$VM" run "cd ~; NB_DIR='$D' NB_PENDING='$P' NB_SLOW='$B/slow' PATH='$B/bin':\$PATH \
+"$VM" run "cd ~; NB_DIR='$D' NB_PENDING='$P' NB_RUNTIME='$R' NB_SLOW='$B/slow' PATH='$B/bin':\$PATH \
     setsid quickshell -p \$HOME/$SCENE > ~/$LOG 2>&1 < /dev/null &"
 if ! r 'up() { [ "$(Q ready 0)" = true ] && [ "$(Q ready 1)" = true ]; }; W 150 up' >/dev/null; then
     echo "FAIL start: the scene does not answer"
@@ -115,6 +128,11 @@ check "symlink, dangling" "planted=no error=set" "$(r 'printf n0 > N.md
     case "$(Q error 1)" in "$SAVE"|"$OPEN") e=set;; *) e="[$(Q error 1)]";; esac
     echo "planted=$([ -e ../planted.txt ] && echo yes || echo no) error=$e"')"
 
+# once the links are gone, the saves they blocked go in: failed commits are tried again every 5 s
+check "links gone" "M.md=mine N.md=planted unsaved=0 error= ready=true" "$(r 'rm M.md N.md
+    t() { [ "$(cat M.md 2>/dev/null)" = mine ] && [ "$(cat N.md 2>/dev/null)" = planted ] && [ "$(Q unsaved 1)" = 0 ]; }
+    W 100 t; echo "M.md=$(cat M.md) N.md=$(cat N.md) unsaved=$(Q unsaved 1) error=$(Q error 1) ready=$(Q ready 1)"')"
+
 # a title that isn't a plain name opens nothing
 check "bad title" "error=Couldn't open ready=false outside=no" "$(r 'Q open 1 ../x; Q edit 1 planted; sleep 1
     echo "error=$(Q error 1) ready=$(Q ready 1) outside=$([ -e ../x.md ] && echo yes || echo no)"')"
@@ -132,8 +150,46 @@ check "slow helper" "pending after flush=1 S.md=s2 ž left=0 conflicts=0" "$(r '
     t() { [ "$(cat S.md 2>/dev/null)" = "s2 ž" ] && ! ls "$P" | grep -q "^$(K S)\..*\.json$"; }; W 200 t; rm -f "$SLOW"
     echo "pending after flush=$n S.md=$(cat S.md) left=$(ls "$P" | grep -c "^$(K S)\..*\.json$") conflicts=$(ls | grep -c "^S (conflict ")"')"
 
+# Saves while a commit waits for the note's lock, the last one back to the first text: the note ends with the last
+# text, and dirty clears only once that is in it (a commit that started for an older save must not clear it).
+check "newer saves while a commit waits" "A.md=a text=a dirty=false" "$(r 'Q make 0 A; t() { [ "$(Q ready 0)" = true ]; }
+    W 30 t; H "$P/$(K A).lock" "$FLAG"; Q edit 0 a; Q flush 0; Q edit 0 ab; Q flush 0; Q edit 0 a; rm "$FLAG"
+    t() { [ "$(cat A.md 2>/dev/null)" = a ] && [ "$(Q dirty 0)" = false ]; }; W 50 t
+    echo "A.md=$(cat A.md) text=$(Q text 0) dirty=$(Q dirty 0)"')"
+
+# the pending folder won't take the text of the note left behind: it goes to the note through commit-stdin
+check "pending folder read-only, switch" "W.md=w1 error= unsaved=0" "$(r 'printf w0 > W.md; Q make 1 W
+    t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P"; Q edit 1 w1; Q open 1 U
+    t() { [ "$(cat W.md)" = w1 ] && [ "$(Q unsaved 1)" = 0 ]; }; W 50 t; chmod 700 "$P"
+    echo "W.md=$(cat W.md) error=$(Q error 1) unsaved=$(Q unsaved 1)"')"
+
+# neither folder takes it: the text is held in memory, shown again when the note reopens, and written once the notes
+# folder can be written
+check "held text, reopened" "error=Couldn't save unsaved=1 text=h1 dirty=true H.md=h1 unsaved=0 dirty=false error=" "$(r 'printf h0 > H.md
+    Q open 1 H; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P" .; Q edit 1 h1; Q open 1 U
+    t() { [ "$(Q error 1)" = "$SAVE" ] && [ "$(Q ready 1)" = true ]; }; W 30 t; a="error=$(Q error 1) unsaved=$(Q unsaved 1)"
+    Q open 1 H; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; a="$a text=$(Q text 1) dirty=$(Q dirty 1)"; chmod 700 .
+    t() { [ "$(cat H.md)" = h1 ] && [ "$(Q unsaved 1)" = 0 ] && [ "$(Q dirty 1)" = false ]; }; W 100 t; chmod 700 "$P"
+    echo "$a H.md=$(cat H.md) unsaved=$(Q unsaved 1) dirty=$(Q dirty 1) error=$(Q error 1)"')"
+
+# a failed commit of a note no longer open still counts, and is tried again until it lands
+check "notes folder read-only, switch" "error=Couldn't save unsaved=1 C.md=c1 error= unsaved=0" "$(r 'printf c0 > C.md
+    Q open 1 C; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 .; Q edit 1 c1
+    t() { [ "$(Q error 1)" = "$SAVE" ]; }; W 30 t; Q open 1 U; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; sleep 1
+    a="error=$(Q error 1) unsaved=$(Q unsaved 1)"; chmod 700 .
+    t() { [ "$(cat C.md)" = c1 ] && [ "$(Q unsaved 1)" = 0 ]; }; W 100 t
+    echo "$a C.md=$(cat C.md) error=$(Q error 1) unsaved=$(Q unsaved 1)"')"
+
+# on destruction a text the pending folder won't take goes to the runtime folder, and the launched commit writes it
+check "destroy, pending folder read-only" "X.md=x1 runtime=0" "$(r 'printf x0 > X.md; Q drop 0; Q make 0 X
+    t() { [ "$(Q ready 0)" = true ]; }; W 30 t; chmod 500 "$P"; Q edit 0 x1; Q drop 0
+    t() { [ "$(cat X.md)" = x1 ] && ! ls "$R" 2>/dev/null | grep -q "\.json$"; }; W 50 t; chmod 700 "$P"
+    echo "X.md=$(cat X.md) runtime=$(ls "$R" 2>/dev/null | grep -c "\.json$")"')"
+
 kill_scene
 sleep 1
-errs=$("$VM" run "grep -E 'WARN|ERROR|ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+' ~/$LOG" 2>&1)
+# allowed: FileView's own warning for a write into the read-only pending folder
+errs=$("$VM" run "grep -E 'WARN|ERROR|ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+' ~/$LOG |
+    grep -vE 'Write of \"?$P/[0-9a-f]{32}\.[0-9]{13}-[0-9]{6}\.json\"? failed: Unknown error when opening file'" 2>&1)
 if [ -n "$errs" ]; then echo "FAIL scene log:"; echo "$errs"; failed=1; else echo "PASS scene log clean"; fi
 exit $failed
