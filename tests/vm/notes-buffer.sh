@@ -246,14 +246,48 @@ check "link over the note, then a file back" "error=Couldn't open ready=true tex
     printf renamed > .f; mv .f SL.md; t() { [ "$(Q text 1)" = renamed ]; }; W 30 t; a="$a text=$(Q text 1)"
     : > "$RUNS"; sleep 3; echo "$a idle reads=$(grep -c "notes[.]py read" "$RUNS")"')"
 
-# frozen (the store renames or trashes the note): edits refused and no save of its own, flush() still saves what was
-# typed before; unfrozen, edits work again
+# frozen (the store trashes the note): edits refused and no save of its own, flush() still saves what was typed
+# before; unfrozen, edits work again
 check "frozen" "ready=false text=f1 FZ.md=f0 pending=0 FZ.md=f1 ready=true FZ.md=f2" "$(r 'printf f0 > FZ.md
     Q open 1 FZ; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q edit 1 f1; Q freeze 1 true; Q edit 1 typed; sleep 1.5
     a="ready=$(Q ready 1) text=$(Q text 1) FZ.md=$(cat FZ.md) pending=$(ls "$P" | grep -c "^$(K FZ)\..*\.json$")"
     Q flush 1; t() { [ "$(cat FZ.md)" = f1 ]; }; W 30 t; a="$a FZ.md=$(cat FZ.md)"; Q freeze 1 false
     t() { [ "$(Q ready 1)" = true ]; }; W 30 t; a="$a ready=$(Q ready 1)"; Q edit 1 f2
     t() { [ "$(cat FZ.md)" = f2 ]; }; W 30 t; echo "$a FZ.md=$(cat FZ.md)"')"
+
+# paused (the store renames the note): edits are taken but not saved; flush() still saves. moved(): the buffer goes
+# with the renamed file, keeping its text, dirty and ready; unpaused, it saves into the new file.
+check "paused, then moved" "ready=true text=p1 more PZ.md=p1 title=QZ text=p1 more dirty=true ready=true QZ.md=p1 more PZ.md=none conflicts=0" "$(r 'printf p0 > PZ.md
+    Q open 1 PZ; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q edit 1 p1; Q pause 1 true; Q flush 1
+    t() { [ "$(cat PZ.md)" = p1 ]; }; W 30 t; Q edit 1 "p1 more"; sleep 1.5
+    a="ready=$(Q ready 1) text=$(Q text 1) PZ.md=$(cat PZ.md)"; mv PZ.md QZ.md; Q moved 1 PZ QZ false
+    a="$a title=$(Q title 1) text=$(Q text 1) dirty=$(Q dirty 1) ready=$(Q ready 1)"; Q pause 1 false
+    t() { [ "$(cat QZ.md)" = "p1 more" ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
+    echo "$a QZ.md=$(cat QZ.md) PZ.md=$(cat PZ.md 2>/dev/null || echo none) conflicts=$(ls | grep -c "^[PQ]Z (conflict ")"')"
+
+# A title asked for while paused opens once the pause ends; the text typed meanwhile goes to the renamed note, and the
+# old name never comes back.
+check "title asked for while paused" "title=B1 text=a1 typed A2.md=a1 typed A1.md=none text=b" "$(r 'printf a0 > A1.md; printf b > B1.md
+    Q open 1 A1; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q pause 1 true; Q edit 1 "a1 typed"; Q open 1 B1
+    a="title=$(Q title 1) text=$(Q text 1)"; mv A1.md A2.md; Q moved 1 A1 A2 false; Q pause 1 false
+    t() { [ "$(cat A2.md)" = "a1 typed" ] && [ "$(Q text 1)" = b ]; }; W 30 t; sleep 1
+    echo "$a A2.md=$(cat A2.md) A1.md=$(cat A1.md 2>/dev/null || echo none) text=$(Q text 1)"')"
+
+# A note never written, renamed: the store makes the new name as a new, empty file (notes.py new) and moves the buffer
+# with `created`. Keys typed during the rename go into it without a conflict copy of the empty file.
+check "never written, moved to a new file" "NN2.md=typed conflicts=0 NN1.md=none" "$(r 'Q open 1 NN1; t() { [ "$(Q ready 1)" = true ]; }; W 30 t
+    Q pause 1 true; Q edit 1 typed; printf "{\"title\": \"NN2\"}\n" | python3 -I ~/quickdock/widgets/notes/notes.py new "$PWD" > /dev/null
+    Q moved 1 NN1 NN2 true; Q pause 1 false; t() { [ "$(cat NN2.md)" = typed ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
+    echo "NN2.md=$(cat NN2.md) conflicts=$(ls | grep -c "^NN2 (conflict ") NN1.md=$(cat NN1.md 2>/dev/null || echo none)"')"
+
+# existed: the note was on disk while open; lost: it was, and a read found it missing (deleted or renamed elsewhere).
+# A save brings it back. A note never written is neither.
+check "existed and lost" "existed=true lost=false lost=true LT.md=back lost=false existed=false lost=false" "$(r 'printf l0 > LT.md
+    Q open 1 LT; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; a="existed=$(Q existed 1) lost=$(Q lost 1)"
+    rm LT.md; Q recheck 1; t() { [ "$(Q lost 1)" = true ]; }; W 30 t; a="$a lost=$(Q lost 1)"
+    Q edit 1 back; t() { [ "$(cat LT.md 2>/dev/null)" = back ] && [ "$(Q lost 1)" = false ]; }; W 30 t
+    a="$a LT.md=$(cat LT.md) lost=$(Q lost 1)"; Q open 1 NEVER; t() { [ "$(Q ready 1)" = true ]; }; W 30 t
+    echo "$a existed=$(Q existed 1) lost=$(Q lost 1)"')"
 
 kill_scene
 sleep 1

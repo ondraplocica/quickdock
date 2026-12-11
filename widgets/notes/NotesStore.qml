@@ -8,19 +8,23 @@ import "notes.js" as N
 // - The list is read on start, after each change made here, after a buffer's save, and every 60 s while a view is open
 //   (viewOpen), and when one opens. A list that started before a change made here is dropped and read again.
 // - Search: setting `query` runs `notes.py search` 300 ms later; until its answer, `found` holds the last answer, or
-//   at first the notes whose title holds the query. Only the newest answer counts.
+//   at first the notes whose title holds the query. Only the newest answer counts. Changes made here show in `found`
+//   at once too, and the search runs again after the list that follows them.
 // - Pending saves: the store owns the pending folders (pendingDir, and runtimeDir where a buffer's last-resort save on
 //   destruction goes) and the owner passes them to each NoteBuffer. On start it commits whatever a crash left in them
 //   (`notes.py commit` over all notes). While that reports failures or a buffer has a text it couldn't save, `error`
 //   is "Couldn't save" and the commit runs again every 60 s, and after each buffer save.
-// - Rename and trash of a note a buffer holds: the buffer is frozen (no edits, no saves of its own accord) and
-//   flushed, and the note's pending saves committed, before the file moves; then the buffer moves to the new title, or
-//   off the note (title ""), and is unfrozen. Nothing moves while a buffer has a text it couldn't save (`unsaved`):
-//   a later retry would write it under the old title and bring the old file back. The buffers' `unsaved` counts every
-//   note they hold texts for, so that check covers all notes, not only this one. Titles change through Qt.callLater,
-//   never inside a buffer's saved() or reloaded().
+// - Rename and trash of a note a buffer holds: the buffer is flushed, and the note's pending saves committed, before
+//   the file moves. For a trash the buffer is frozen meanwhile (no edits, no saves of its own accord), then moves off
+//   the note (title ""). For a rename it is paused (edits taken, no saves of its own accord), then moved() along with
+//   the file, so keys typed right after the rename land in the renamed note. Nothing moves while a buffer has a text
+//   it couldn't save (`unsaved`): a later retry would write it under the old title and bring the old file back. The
+//   buffers' `unsaved` counts every note they hold texts for, so that check covers all notes, not only this one.
+//   Titles change through Qt.callLater, never inside a buffer's saved() or reloaded().
+// - A rename of a note that isn't on disk: a note the buffer never wrote (Scratch before anything was typed) becomes a
+//   new note under the new title; a note that was there (deleted or renamed elsewhere meanwhile) is gone, like a trash.
 // - Changes run one at a time, in order. A failed one sets `error` ("Couldn't save"; "Couldn't open" for the import)
-//   until the next change or until a view opens.
+//   until a later change succeeds or the folder changes.
 // - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
 //   step.
 Item {
@@ -43,13 +47,6 @@ Item {
         if (d.foundFor !== "") return N.sortNotes(d.found, pinned);
         const l = q.toLowerCase();
         return N.sortNotes(d.raw.filter(n => n.title.toLowerCase().indexOf(l) >= 0), pinned);
-    }
-    // the most recently changed note's title, "" for none
-    readonly property string newest: {
-        let best = null;
-        for (const n of d.raw)
-            if (!best || n.mtime > best.mtime) best = n;
-        return best ? best.title : "";
     }
     readonly property int openTodos: d.raw.reduce((n, x) => n + (x.open || 0), 0)
     // notes the buffers hold texts for that aren't in the notes yet
@@ -75,6 +72,13 @@ Item {
     // manager, Syncthing)
     signal gone(string title)
 
+    // the most recently changed note's title other than `except`, "" for none
+    function newestBut(except) {
+        let best = null;
+        for (const n of d.raw)
+            if (n.title !== except && (!best || n.mtime > best.mtime)) best = n;
+        return best ? best.title : "";
+    }
     // Reads the list again; cb() once a read that started after this call is in.
     function refresh(cb) {
         if (cb) d.listCbs.push(cb);
@@ -87,8 +91,12 @@ Item {
         d.queue(done => {
             const folder = store.folder;
             d.run(["new", folder], { title: String(title) }, o => {
-                if (!o || !o.ok) d.opError = "Couldn't save";
-                else if (folder === store.folder) d.add(o.title);
+                if (!o || !o.ok) {
+                    d.opError = "Couldn't save";
+                } else if (folder === store.folder) {
+                    d.opError = "";
+                    d.add(o.title);
+                }
                 store.refresh();
                 if (cb) cb(o && o.ok ? o.title : "");
                 done();
@@ -119,7 +127,7 @@ Item {
                 return;
             }
             d.run(["import", folder, String(oldFile)], null, o => {
-                if (!o || !o.ok) d.opError = "Couldn't open";
+                if (folder === store.folder) d.opError = o && o.ok ? "" : "Couldn't open";
                 store.refresh(cb);
                 done();
             });
@@ -149,6 +157,7 @@ Item {
     }
 
     onFolderChanged: {
+        d.opError = "";
         d.raw = [];
         d.rawFolder = "";
         d.found = [];
@@ -166,11 +175,7 @@ Item {
         d.found = [];
         d.foundFor = "";
     }
-    onViewOpenChanged: {
-        if (!viewOpen) return;
-        d.opError = "";
-        store.refresh();
-    }
+    onViewOpenChanged: if (viewOpen) store.refresh()
     Component.onCompleted: store.commitAll()
 
     QtObject {
@@ -217,7 +222,6 @@ Item {
         function next() {
             if (d.busy || d.ops.length === 0) return;
             d.busy = true;
-            d.opError = "";
             const fn = d.ops.shift();
             fn(() => {
                 d.busy = false;
@@ -273,7 +277,7 @@ Item {
             });
         }
 
-        // our own changes show in the list at once
+        // our own changes show in the list and the search's matches at once
         function add(title) {
             d.changes++;
             d.raw = [{ title: title, mtime: Math.floor(Date.now() / 1000), open: 0, snippet: "" }]
@@ -282,14 +286,19 @@ Item {
 
         function retitle(from, to) {
             d.changes++;
-            const old = d.raw.find(n => n.title === from);
-            const rest = d.raw.filter(n => n.title !== from && n.title !== to);
-            d.raw = old ? [Object.assign({}, old, { title: to })].concat(rest) : rest;
+            const move = list => {
+                const old = list.find(n => n.title === from);
+                const rest = list.filter(n => n.title !== from && n.title !== to);
+                return old ? [Object.assign({}, old, { title: to })].concat(rest) : rest;
+            };
+            d.raw = move(d.raw);
+            d.found = move(d.found);
         }
 
         function drop(title) {
             d.changes++;
             d.raw = d.raw.filter(n => n.title !== title);
+            d.found = d.found.filter(n => n.title !== title);
         }
 
         function savePins(p) {
@@ -301,12 +310,19 @@ Item {
         function move(from, to, cb, done) {
             const folder = store.folder, trash = to === null;
             const holders = store.buffers.filter(b => b && b.title === from && d.norm(b.folder) === folder);
+            // a trash freezes the holders (no edits); a rename pauses them (edits kept for the new name)
+            const hold = on => {
+                for (const b of holders) {
+                    if (trash) b.frozen = on;
+                    else b.paused = on;
+                }
+            };
             const finish = result => {
                 if (cb) cb(result);
                 done();
             };
             const refuse = () => {
-                for (const b of holders) b.frozen = false;
+                hold(false);
                 d.opError = "Couldn't save";
                 finish(trash ? false : "");
             };
@@ -314,10 +330,8 @@ Item {
                 refuse();
                 return;
             }
-            for (const b of holders) {
-                b.frozen = true;
-                b.flush();
-            }
+            hold(true);
+            for (const b of holders) b.flush();
             // flush() puts a text the pending folder won't take in memory (unsaved)
             if (store.unsaved > 0) {
                 refuse();
@@ -328,18 +342,29 @@ Item {
                     refuse();
                     return;
                 }
-                const moved = title => {
-                    if (trash) d.drop(from);
+                // the file moved (title: its new name; created: a new, empty file), or is gone (title "")
+                const moved = (title, created) => {
+                    d.opError = "";
+                    if (title === "") d.drop(from);
                     else if (title !== from) d.retitle(from, title);
                     const pins = Array.prototype.slice.call(store.pinned || []);
-                    if (pins.indexOf(from) >= 0 && title !== from)
-                        d.savePins(pins.filter(t => t !== from && t !== title).concat(trash ? [] : [title]));
-                    if (!trash && title !== from) store.renamed(from, title);
+                    if (trash && pins.indexOf(from) >= 0)
+                        d.savePins(pins.filter(t => t !== from));
+                    else if (title !== "" && title !== from && pins.indexOf(from) >= 0)
+                        d.savePins(pins.filter(t => t !== from && t !== title).concat([title]));
+                    if (title !== "" && title !== from) store.renamed(from, title);
                     Qt.callLater(() => {
                         for (const b of holders) {
-                            if (b.title === from && d.norm(b.folder) === folder) b.title = trash ? "" : title;
-                            b.frozen = false;
+                            if (title !== "") {
+                                b.moved(folder, from, title, !!created);
+                            } else if (b.title === from && d.norm(b.folder) === folder && (trash || !b.dirty)) {
+                                // off the note. A frozen buffer took no keys (dirty only until its own commit of the
+                                // flushed text reports); a paused one with keys typed during the rename keeps them,
+                                // and its save writes the note again.
+                                b.title = "";
+                            }
                         }
+                        hold(false);
                         store.refresh();
                         finish(trash ? true : title);
                     });
@@ -355,12 +380,15 @@ Item {
                 d.run(["rename", folder], { from: from, to: to }, o => {
                     if (o && o.ok) {
                         moved(o.title);
-                    } else if (o && o.error === "missing" && holders.length > 0) {
-                        // an open note that was never saved: the new title is a new note
+                    } else if (o && o.error === "missing" && holders.length > 0 && !holders.some(b => b.existed)) {
+                        // an open note that was never written: the new title is a new note
                         d.run(["new", folder], { title: to }, n => {
-                            if (n && n.ok) moved(n.title);
+                            if (n && n.ok) moved(n.title, true);
                             else refuse();
                         });
+                    } else if (o && o.error === "missing") {
+                        // deleted or renamed elsewhere: gone
+                        moved("");
                     } else {
                         refuse();
                     }
