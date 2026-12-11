@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""System stats helper: memory and CPU per app, and Close / Lower / Restore (stdlib only).
+Run as `python3 -I sysstats.py <cmd> ...`; prints one JSON line.
+  sysstats.py apps [--self <cgroup>]   -> {"ok", "apps": [row...], "other": {"ram"}}
+      row = {"id", "units", "scopes", "desktop", "exec", "name", "ram", "swap", "cpu", "close", "lower", "lowered"}
+      (ram, swap in bytes; cpu in % of the whole machine since the last call; rows by ram, largest first)
+--self is the dock's own cgroup (the path after "0::" in its /proc/self/cgroup): that unit's row gets no buttons.
+
+Apps are the direct children of the user manager's app.slice: app-<id>-<n>.scope (a desktop entry's app),
+app-flatpak-<id>-<n>.scope, run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and
+services. Figures come from processes, not cgroups:
+- Chromium and Electron apps move only their main process into their own scope; their renderers stay where the app was
+  started (a run-*.scope, or Hyprland's session-N.scope). A process outside app.slice counts for the app of its nearest
+  ancestor inside it, and a run-p<PID>-*.scope whose process <PID> moved to an app-* scope joins that app's row.
+- A cgroup's memory.stat charges tmpfs pages (files in /tmp) to whichever app wrote them, and closing the app doesn't
+  free them. RssAnon + RssShmem from /proc/<pid>/status counts only what the process maps. (smaps_rollup's Pss would
+  count pages shared between processes once, but reading it walks every page table: over a second a run on a busy
+  desktop with swap in use, against 60 ms for status, and per app the two differed by 1 to 3 %.)
+Rows whose units name the same desktop entry merge. Processes of other users, and those no app claims, count under
+"other": used memory (MemTotal - MemAvailable) minus the rows.
+
+Test seams: QUICKDOCK_PROC_ROOT (default /proc), QUICKDOCK_CGROUP_ROOT (/sys/fs/cgroup), QUICKDOCK_SYSTEMCTL
+(systemctl), QUICKDOCK_UID (the real uid). State lives in $XDG_RUNTIME_DIR/quickdock/: sysstats-cpu.json (the last
+CPU readings) and sysstats-lowered.json (the scopes this helper lowered).
+"""
+import json, os, re, subprocess, sys, tempfile, time
+
+PROC = os.environ.get("QUICKDOCK_PROC_ROOT", "/proc")
+CGROUP = os.environ.get("QUICKDOCK_CGROUP_ROOT", "/sys/fs/cgroup")
+SYSTEMCTL = os.environ.get("QUICKDOCK_SYSTEMCTL", "systemctl")
+UID = int(os.environ.get("QUICKDOCK_UID", os.getuid()))
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % UID, "quickdock")
+CPU_FILE = os.path.join(STATE, "sysstats-cpu.json")
+LOWERED_FILE = os.path.join(STATE, "sysstats-lowered.json")
+MANAGER = "/user.slice/user-%d.slice/user@%d.service" % (UID, UID)
+APP_SLICE = MANAGER + "/app.slice"
+DEFAULT_WEIGHT = 100
+
+SCOPE_RE = re.compile(r"^(?:app-(?:flatpak-)?(?P<app>.+)-\d+|run-.+)\.scope$")
+RUN_RE = re.compile(r"^run-p(?P<pid>\d+)-.*\.scope$")
+
+
+def read(path):
+    """A file's text, or None if it can't be read (gone, or not allowed)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def kb_fields(text, names):
+    """{name: kB} for "Name:  123 kB" lines."""
+    out = {}
+    for line in (text or "").splitlines():
+        k, _, v = line.partition(":")
+        if k in names:
+            try:
+                out[k] = int(v.split()[0])
+            except (IndexError, ValueError):
+                pass
+    return out
+
+
+def unescape(name):
+    """systemd's \\xNN escapes in unit names (`-` inside an id is \\x2d)."""
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), name)
+
+
+def desktop_id(unit):
+    """The desktop-entry id a unit name carries, or ""."""
+    m = SCOPE_RE.match(unit)
+    if m and m.group("app"):
+        return unescape(m.group("app"))
+    if unit.startswith("app-") and unit.endswith(".slice"):
+        return unescape(unit[4:-6])
+    return ""
+
+
+def is_scope(unit):
+    """A transient app scope: the only units Close and Lower act on."""
+    return bool(SCOPE_RE.match(unit)) and "/" not in unit and unit not in (".", "..")
+
+
+def unit_of(cgroup):
+    """The direct child of the user's app.slice a cgroup path is in, or None."""
+    if not cgroup.startswith(APP_SLICE + "/"):
+        return None
+    return cgroup[len(APP_SLICE) + 1:].split("/")[0] or None
+
+
+def processes():
+    """{pid: {"ppid", "cgroup", "ram", "swap", "ticks", "start"}} of the user's processes; ram and swap in bytes."""
+    out = {}
+    try:
+        pids = [int(n) for n in os.listdir(PROC) if n.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        d = os.path.join(PROC, str(pid))
+        status = read(os.path.join(d, "status"))
+        stat = read(os.path.join(d, "stat"))
+        cg = read(os.path.join(d, "cgroup"))
+        if not status or not stat or cg is None:
+            continue                                     # gone while we looked
+        uid = re.search(r"^Uid:\s+(\d+)", status, re.M)
+        if not uid or int(uid.group(1)) != UID:
+            continue
+        rest = stat[stat.rfind(")") + 2:].split()
+        if len(rest) < 20:
+            continue
+        st = kb_fields(status, ("RssAnon", "RssShmem", "VmSwap"))           # none for a kernel thread or a zombie
+        ram, swap = st.get("RssAnon", 0) + st.get("RssShmem", 0), st.get("VmSwap", 0)
+        path = ""
+        for line in cg.splitlines():
+            if line.startswith("0::"):
+                path = line[3:].strip()
+        out[pid] = {"ppid": int(rest[1]), "cgroup": path, "ram": ram * 1024, "swap": swap * 1024,
+                    "ticks": int(rest[11]) + int(rest[12]), "start": rest[19]}
+    return out
+
+
+def descriptions(units):
+    """{unit: Description} from one `systemctl --user show` call; {} if it fails."""
+    if not units:
+        return {}
+    try:
+        p = subprocess.run([SYSTEMCTL, "--user", "show", "-p", "Id", "-p", "Description", "--"] + sorted(units),
+                           capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out, uid = {}, None
+    for line in p.stdout.splitlines():
+        if line.startswith("Id="):
+            uid = line[3:]
+        elif line.startswith("Description=") and uid:
+            out[uid] = line[12:]
+    return out
+
+
+def program(description):
+    """The program of a systemd-run Description ("[systemd-run] /usr/bin/app --flag" -> "/usr/bin/app")."""
+    parts = description.split()
+    if len(parts) >= 2 and parts[0] == "[systemd-run]":
+        return parts[1]
+    return ""
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, value):
+    """Written whole or not at all, mode 0600, in a folder only the user can read."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".sysstats.", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(value, f)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def cpu_count():
+    return len(re.findall(r"^cpu\d+ ", read(os.path.join(PROC, "stat")) or "", re.M)) or os.cpu_count() or 1
+
+
+def cpu_shares(procs):
+    """{pid: % of the whole machine} since the last call (0 for a process that call didn't see); saves this call's."""
+    now = time.time()
+    last = load_json(CPU_FILE, {})
+    prev = last.get("procs", {}) if isinstance(last, dict) else {}
+    elapsed = now - last.get("time", now) if isinstance(last, dict) else 0
+    scale = 100.0 / (os.sysconf("SC_CLK_TCK") * elapsed * cpu_count()) if elapsed > 0 else 0
+    shares, keep = {}, {}
+    for pid, p in procs.items():
+        key = "%d:%s" % (pid, p["start"])
+        keep[key] = p["ticks"]
+        before = prev.get(key)
+        shares[pid] = max(0.0, (p["ticks"] - before) * scale) if isinstance(before, int) else 0.0
+    save_json(CPU_FILE, {"time": now, "procs": keep})
+    return shares
+
+
+def weight(unit):
+    try:
+        return int((read(CGROUP + APP_SLICE + "/" + unit + "/cpu.weight") or "").strip())
+    except ValueError:
+        return DEFAULT_WEIGHT
+
+
+def lowered_record():
+    """The scopes this helper lowered that still exist."""
+    rec = load_json(LOWERED_FILE, [])
+    return [u for u in rec if isinstance(u, str) and os.path.isdir(CGROUP + APP_SLICE + "/" + u)] \
+        if isinstance(rec, list) else []
+
+
+def meminfo_used():
+    m = kb_fields(read(os.path.join(PROC, "meminfo")), ("MemTotal", "MemAvailable"))
+    return max(0, m.get("MemTotal", 0) - m.get("MemAvailable", 0)) * 1024
+
+
+def cmd_apps(self_cgroup):
+    used = meminfo_used()
+    if not os.path.isdir(CGROUP + APP_SLICE):
+        return {"ok": True, "apps": [], "other": {"ram": used}}
+    procs = processes()
+    shares = cpu_shares(procs)
+    unit = {pid: unit_of(p["cgroup"]) for pid, p in procs.items()}
+
+    # a run-p<PID> scope whose process <PID> moved to an app-* scope joins that scope
+    joined = {}
+    for u in set(filter(None, unit.values())):
+        m = RUN_RE.match(u)
+        target = unit.get(int(m.group("pid"))) if m else None
+        if target and target.startswith("app-") and target.endswith(".scope"):
+            joined[u] = target
+
+    def owner(pid):
+        """The app unit a process counts for: its own, else its nearest ancestor's."""
+        seen = set()
+        while pid in procs and pid not in seen:
+            seen.add(pid)
+            if unit[pid]:
+                return joined.get(unit[pid], unit[pid])
+            pid = procs[pid]["ppid"]
+        return None
+
+    rows = {}
+    for pid, p in procs.items():
+        u = owner(pid)
+        if u is None:
+            continue
+        r = rows.setdefault(u, {"units": {u}, "ram": 0, "swap": 0, "cpu": 0.0})
+        r["ram"] += p["ram"]
+        r["swap"] += p["swap"]
+        r["cpu"] += shares.get(pid, 0.0)
+        if unit[pid]:
+            r["units"].add(unit[pid])
+
+    # rows of one desktop entry merge
+    by_desktop = {}
+    for u in sorted(rows):
+        d = desktop_id(u) if u.endswith(".scope") else ""
+        if d and d in by_desktop:
+            first = rows[by_desktop[d]]
+            first["units"] |= rows[u]["units"]
+            for k in ("ram", "swap", "cpu"):
+                first[k] += rows[u][k]
+            del rows[u]
+        elif d:
+            by_desktop[d] = u
+
+    runs = {u for r in rows.values() for u in r["units"] if u.startswith("run-")}
+    desc = descriptions(runs)
+    lowered = set(lowered_record())
+    self_unit = unit_of(self_cgroup) if self_cgroup else None
+    out = []
+    for u, r in rows.items():
+        units = sorted(r["units"])
+        scopes = [x for x in units if is_scope(x)]
+        main = next((x for x in units if x.startswith("app-") and x.endswith(".scope")), u)
+        exe = next((program(desc[x]) for x in units if x.startswith("run-") and program(desc.get(x, ""))), "")
+        desktop = desktop_id(main)
+        if exe:
+            name = os.path.basename(exe)
+        elif desktop:
+            name = desktop.rsplit(".", 1)[-1] if "." in desktop else desktop
+        else:
+            name = main
+        mine = self_unit in r["units"]
+        is_lowered = any(x in lowered for x in scopes)
+        out.append({"id": main, "units": units, "scopes": scopes, "desktop": desktop, "exec": exe, "name": name,
+                    "ram": r["ram"], "swap": r["swap"], "cpu": round(r["cpu"], 1),
+                    "close": bool(scopes) and not mine,
+                    "lower": bool(scopes) and not mine and not is_lowered
+                    and all(weight(x) == DEFAULT_WEIGHT for x in scopes),
+                    "lowered": is_lowered and not mine})
+    out.sort(key=lambda r: (-r["ram"], r["id"]))
+    return {"ok": True, "apps": out, "other": {"ram": max(0, used - sum(r["ram"] for r in out))}}
+
+
+def main(argv):
+    args = argv[1:]
+    self_cgroup = ""
+    if "--self" in args:
+        i = args.index("--self")
+        self_cgroup = args[i + 1] if i + 1 < len(args) else ""
+        del args[i:i + 2]
+    cmd = args[0] if args else ""
+    if cmd == "apps":
+        return cmd_apps(self_cgroup)
+    return {"ok": False, "error": "bad-input"}
+
+
+if __name__ == "__main__":
+    print(json.dumps(main(sys.argv)))

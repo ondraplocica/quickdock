@@ -142,9 +142,11 @@ and uses cgroups only to name them and to act on them.
    row; `units` lists them.
 
 **Figures, per process,** summed per row:
-- `ram` = `Pss_Anon + Pss_Shmem` from `/proc/<pid>/smaps_rollup`. Proportional, so pages shared between processes
-  count once; only mapped shmem counts, so `/tmp` files don't.
-- `swap` = `SwapPss` from the same file.
+- `ram` = `RssAnon + RssShmem` from `/proc/<pid>/status`. Only mapped shmem counts, so `/tmp` files don't.
+- `swap` = `VmSwap` from the same file.
+- Not `smaps_rollup`'s Pss, which counts pages shared between processes once: reading it walks every page table, and
+  on the user's desktop (about 700 processes, swap in use) one run took 1.3 s against 0.1 s with `status`. Per app the
+  two differed by 1 to 3 %.
 - `cpu` = `utime + stime` from `/proc/<pid>/stat`, as a share of the whole machine since the last call. The previous
   readings, keyed by pid and start time, are kept in `$XDG_RUNTIME_DIR/quickdock/sysstats-cpu.json`. The first call
   reports 0.
@@ -191,9 +193,8 @@ and uses cgroups only to name them and to act on them.
 
 - Closed dropdown: the tile's existing `/proc/stat` and `/proc/meminfo` reads, plus the threshold checks in JS. The
   helper runs only when an episode starts.
-- Open dropdown: one helper run every 2 s. It reads three small files per process (a few hundred processes on a busy
-  desktop). `smaps_rollup` costs most, a few milliseconds for a large process, so the helper reads it only for
-  processes whose `RssAnon` in `/proc/<pid>/status` is at least 1 MB, and should stay under 150 ms a run.
+- Open dropdown: one helper run every 2 s. It reads three small files per process (about 700 on the user's busy
+  desktop) and takes about 0.1 s, Python's start included.
 
 ## Constraints
 
@@ -216,5 +217,3 @@ and uses cgroups only to name them and to act on them.
 
 - Exact layout, spacing and the graph's look, within the sketch and the dock's style.
 - Merging rules beyond "same desktop entry".
-- How many processes the helper reads `smaps_rollup` for, as long as the rows stay right and a run stays under
-  150 ms.

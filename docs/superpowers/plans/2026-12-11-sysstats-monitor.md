@@ -46,10 +46,9 @@ the dropdown is open (every 2 s) and once when a warning starts.
 
 ## Review Focus
 
-- A process exits while the helper reads it (`/proc/<pid>` vanishes, or `smaps_rollup` gives ESRCH or is empty): it is
-  skipped, the run still answers `ok`. Test in Task 2.
-- `smaps_rollup` unreadable (EACCES for a non-dumpable process the user owns): fall back to `RssAnon + RssShmem` and
-  `VmSwap` from `status`. Test in Task 2.
+- A process exits while the helper reads it (`/proc/<pid>` vanishes between two reads): it is skipped, the run still
+  answers `ok`. Test in Task 2.
+- A kernel thread or a zombie (no `RssAnon` line in `status`): it counts as 0, not as an error. Test in Task 2.
 - No swap at all (`SwapTotal: 0`): the swap conditions count as met, and the swap bar is hidden. Tests in Task 1 and 4.
 - The app quits on its own between the list and the second click on Close: `systemctl stop` of a unit that no longer
   exists answers `{"ok": true}` (the row is going anyway), not an error. Test in Task 3.
@@ -208,8 +207,8 @@ Expected: the sysstats tests fail (no helper).
 
 - [ ] **Step 3: Implement `apps` in `widgets/sysstats/sysstats.py`**
 
-Follow the spec's "Which app a process belongs to" steps 1–4 and "Figures, per process". Read `smaps_rollup` only for
-processes whose `RssAnon` is at least 1 MB; others count `RssAnon + RssShmem` from `status`. One `systemctl show` call
+Follow the spec's "Which app a process belongs to" steps 1–4 and "Figures, per process" (`status` only, no
+`smaps_rollup`). One `systemctl show` call
 for all `run-*` scopes. CPU state keyed by `"<pid>:<starttime>"` in `sysstats-cpu.json`, written atomically.
 
 - [ ] **Step 4: Run and see all pass**, then time a real run on the VM:
