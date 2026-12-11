@@ -17,8 +17,9 @@ import "notes.js" as N
 //   window and closes the dropdown; the dropdown asked for the window's note brings the window forward instead; the
 //   window asked for the dropdown's note takes it. The buffer a note leaves saves first, and the dropdown then opens the
 //   newest note the window isn't on (with none, an empty pane with +). Closing the window saves its note and frees it.
-// - A rename or trash moves whichever view holds the note: the store moves its buffers. While it holds one (paused or
-//   frozen), no note changes hands and no view picks a note: the last open or pop-out asked for waits until it ends.
+// - A rename or trash moves whichever view holds the note: the store moves its buffers, and a rename never takes the
+//   title of the other view's note. While it holds one (paused or frozen), no note changes hands and no view picks a
+//   note: the last open or pop-out asked for waits until it ends (a window's request goes if the window closes first).
 // - A note that leaves the folder while a view is on it with nothing typed (trashed here, renamed or deleted
 //   elsewhere) gives way at once, before the editor takes keys meant for a note that's gone, to the newest note the
 //   other view isn't on.
@@ -73,49 +74,46 @@ Item {
             return;
         }
         if (core.holding) {
-            d.wait(core.open, title);
+            d.wait("open", title);
             return;
         }
         dropBuffer.title = title;
         if (core.dropHost && core.dropHost.dropOpen) core.dropHost.focusEditor();
     }
-    // the window's note (picked or made in the window); the dropdown's note moves to the window
+    // The open window's note (picked or made in the window); the dropdown's note moves to the window. Nothing while the
+    // window is closed: a request that waited for a hold and outlived the window would put winBuf on a note no window
+    // shows, and take it from the dropdown.
     function openInWindow(title) {
-        if (title === "" || title === winBuffer.title) return;
+        if (!core.winOpen || title === "" || title === winBuffer.title) return;
         if (core.holding) {
-            d.wait(core.openInWindow, title);
+            d.wait("window", title);
             return;
         }
         if (title === dropBuffer.title) d.free();
         winBuffer.title = title;
     }
-    // The dropdown closes and its note moves to the window, which opens or comes forward.
+    // The dropdown closes, the window opens or comes forward, and the dropdown's note moves to it.
     function popOut() {
         if (!core.started) return;
         if (core.holding) {
-            d.wait(core.popOut, "");
+            d.wait("popout", "");
             return;
         }
         const h = core.dropHost;
         if (h && h.dropOpen) h.flip();
-        const t = dropBuffer.title;
-        if (t !== "") {
-            d.free();
-            winBuffer.title = t;
+        const t = dropBuffer.title, shown = core.winOpen;
+        if (!shown) {
+            core.winOpen = true;
+            // closed less than 50 ms ago: a new window all the same
+            if (winClose.running) {
+                winClose.stop();
+                winLoader.active = false;
+            }
+            winLoader.active = true;
         }
-        if (core.winOpen) {
-            core.focusWindow();
-            return;
-        }
-        core.winOpen = true;
-        // closed less than 50 ms ago: a new window all the same
-        if (winClose.running) {
-            winClose.stop();
-            winLoader.active = false;
-        }
-        winLoader.active = true;
-        winBuffer.recheck();
-        if (winBuffer.title === "") core.winFallback();
+        core.openInWindow(t);
+        if (shown) core.focusWindow();
+        else if (winBuffer.title === "") core.winFallback();
     }
     // The window comes forward with its editor focused. An open dropdown closes: its focus grab would keep the keys.
     function focusWindow() {
@@ -125,10 +123,12 @@ Item {
         Hyprland.dispatch("focuswindow title:^quickdock notes$");
         if (winLoader.item) winLoader.item.focusEditor();
     }
-    // the window closed (NotesWindow): its note saves and is free again
+    // the window closed (NotesWindow): its note saves and is free again, and a request of the window's that waits for
+    // a hold goes with it
     function windowClosed() {
         if (!core.winOpen) return;
         winBuffer.flush();
+        if (d.waiting && d.waiting.kind === "window") d.waiting = null;
         core.winOpen = false;
         winBuffer.title = "";
         winClose.restart();
@@ -200,13 +200,13 @@ Item {
 
     QtObject {
         id: d
-        // an open or pop-out asked for during a hold: { run, title }
+        // an open or pop-out asked for during a hold: { kind: "open" (the dropdown's), "window" or "popout", title }
         property var waiting: null
-        // the note a trash froze a buffer on
-        property string trashing
+        // the notes trashes froze a buffer on since the last hold ended
+        property var trashing: []
 
-        function wait(run, title) {
-            d.waiting = { run: run, title: title };
+        function wait(kind, title) {
+            d.waiting = { kind: kind, title: title };
         }
         // the dropdown lets its note go: saved first; the fallback then picks another
         function free() {
@@ -218,9 +218,14 @@ Item {
             if (core.holding) return;
             const w = d.waiting, gone = d.trashing;
             d.waiting = null;
-            d.trashing = "";
-            const trashed = w && w.title !== "" && w.title === gone && dropBuffer.title !== gone && winBuffer.title !== gone;
-            if (w && !trashed) w.run(w.title);
+            d.trashing = [];
+            const trashed = !!w && w.title !== "" && gone.indexOf(w.title) >= 0 && dropBuffer.title !== w.title
+                && winBuffer.title !== w.title;
+            if (w && !trashed) {
+                if (w.kind === "open") core.open(w.title);
+                else if (w.kind === "window") core.openInWindow(w.title);
+                else core.popOut();
+            }
             if (core.started && dropBuffer.title === "") core.fallback();
             if (core.winOpen && winBuffer.title === "") core.winFallback();
         }
@@ -237,15 +242,10 @@ Item {
             core.leave(dropBuffer, title);
             core.leave(winBuffer, title);
         }
-        // Sent before the buffers on `from` move. A request waiting for the rename follows it, and a view on a note
-        // named `to` that was never written (so the rename took its name) gives way.
+        // a request waiting for the rename follows it (the rename never takes a title a buffer holds: the store passes
+        // them to notes.py as taken)
         onRenamed: (from, to) => {
             if (d.waiting && d.waiting.title === from) d.waiting.title = to;
-            for (const b of [dropBuffer, winBuffer]) {
-                if (b.title !== to || b.paused) continue;
-                b.flush();
-                b.title = "";
-            }
         }
     }
     NoteBuffer {
@@ -256,7 +256,7 @@ Item {
         launch: Dock.launch
         onTitleChanged: if (title === "" && core.started) Qt.callLater(core.fallback)
         onLostChanged: if (lost) core.leave(dropBuffer, title)
-        onFrozenChanged: if (frozen) d.trashing = title
+        onFrozenChanged: if (frozen) d.trashing = d.trashing.concat([title])
     }
     NoteBuffer {
         id: winBuffer
@@ -266,7 +266,7 @@ Item {
         launch: Dock.launch
         onTitleChanged: if (title === "" && core.winOpen) Qt.callLater(core.winFallback)
         onLostChanged: if (lost) core.leave(winBuffer, title)
-        onFrozenChanged: if (frozen) d.trashing = title
+        onFrozenChanged: if (frozen) d.trashing = d.trashing.concat([title])
     }
     LazyLoader {
         id: winLoader

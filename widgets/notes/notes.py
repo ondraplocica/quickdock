@@ -3,7 +3,7 @@
   notes.py list <folder>                    -> {"ok", "notes": [note...]}   (creates the folder, mode 0700, if missing)
   notes.py search <folder>     stdin {"query"}       -> {"ok", "notes": [note...]}   title or text contains it, any case
   notes.py new <folder>        stdin {"title"}       -> {"ok", "title"}   an empty note; the title is made safe and unique
-  notes.py rename <folder> [<pendingdir> [<pendingdir2>]]   stdin {"from", "to", "pause"?, "create"?}
+  notes.py rename <folder> [<pendingdir> [<pendingdir2>]]   stdin {"from", "to", "pause"?, "create"?, "taken"?}
                                                      -> {"ok", "title", "created": bool}   see "A rename" below
   notes.py trash <folder>      stdin {"title"}       -> {"ok"}   moves it to <folder>/.trash/<title> YYYY-MM-DD HHMMSS.md
   notes.py import <folder> <oldfile>                 -> {"ok", "imported": bool}   the old single notes file -> Scratch.md,
@@ -50,7 +50,10 @@ holding the old key's lock, first records where the note goes in <old key>.moved
 {"pause", "folder", "from", "to", "created", "dev", "ino"}, dev and ino being those of the file it moves (null when
 "created"), and only then moves the file. With "create" and no file under the old title (Scratch before anything was
 typed) it makes the new title as an empty note instead: "created". A new title that cleans to the old one moves nothing:
-the empty note is made under it, with no record. Every commit of the old key, holding its lock, first sends that pause's
+the empty note is made under it, with no record. The new title is made safe and unique, and is none of "taken" (the
+titles the dock's other buffers hold, also ones not written yet). The move never replaces a file: it links the note
+under the new title and then removes the old name, and if something took the new title meanwhile (a commit of that
+note, which holds another lock), it picks the next free title, records it, and tries again. Every commit of the old key, holding its lock, first sends that pause's
 saves on to the new title (same seq and base; a null base becomes the empty note's hash when "created") once the rename
 has happened: it made the note, or the file under the old title, if any, isn't the one it moved (a new note may have
 that title now). A commit of one key then commits the new key too; a commit of all keys first sends on for every key
@@ -109,6 +112,10 @@ def _before_replace(path):
     """Runs right before a commit replaces the note at path. Tests use it to change the note at that moment."""
 
 
+def _before_move(path):
+    """Runs right before a rename moves the note to path. Tests use it to put a file there at that moment."""
+
+
 def out(o) -> NoReturn:
     print(json.dumps(o))
     sys.exit(0)
@@ -139,23 +146,41 @@ def safe_title(t):
     return _fit(t, TITLE_CHARS, TITLE_BYTES) or "Untitled"
 
 
-def _free(folder, base, tail="", chars=NAME_MAX, own=None):
-    """The first of '<base><tail>', '<base><tail> 2', ... whose .md file doesn't exist in folder (`own`, the name of
-    the note being renamed, counts as free). base is shortened so the name keeps to `chars` characters and the file
-    name to 255 bytes."""
+def _free(folder, base, tail="", chars=NAME_MAX, own=None, taken=()):
+    """The first of '<base><tail>', '<base><tail> 2', ... whose .md file doesn't exist in folder and that isn't in
+    `taken` (`own`, the name of the note being renamed, counts as free). base is shortened so the name keeps to `chars`
+    characters and the file name to 255 bytes."""
     n = 1
     while True:
         extra = tail + (" %d" % n if n > 1 else "")
         name = _fit(base, chars - len(extra), NAME_MAX - len(os.fsencode(extra + ".md"))) + extra
-        if name == own or not os.path.lexists(os.path.join(folder, name + ".md")):
+        if name == own or name not in taken and not os.path.lexists(os.path.join(folder, name + ".md")):
             return name
         n += 1
 
 
-def unique_title(folder, t, own=None):
-    """safe_title(t), with " 2", " 3", ... when a note (or anything else) already has that name. `own`: the title of
-    the note being renamed, whose name counts as free."""
-    return _free(folder, safe_title(t), chars=TITLE_CHARS, own=own)
+def unique_title(folder, t, own=None, taken=()):
+    """safe_title(t), with " 2", " 3", ... when a note (or anything else) already has that name, or it is in `taken`.
+    `own`: the title of the note being renamed, whose name counts as free."""
+    return _free(folder, safe_title(t), chars=TITLE_CHARS, own=own, taken=taken)
+
+
+def _move(src, dst):
+    """Moves the file src to dst, never replacing what is at dst (FileExistsError then): a hard link of src itself (not
+    what a link there points to), then src goes. On a file system without hard links (vfat, some FUSE mounts) it
+    renames after a check, which a file made in between would still lose to."""
+    try:
+        os.link(src, dst, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except OSError as e:
+        if e.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS):
+            raise
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst) from None
+        os.rename(src, dst)
+        return
+    os.unlink(src)
 
 
 def _utf8(name):
@@ -413,9 +438,11 @@ def cmd_new(folder):
 def cmd_rename(folder, pdirs):
     j = _json()
     old, new, pause, create = j.get("from"), j.get("to"), j.get("pause"), j.get("create", False)
+    taken = j.get("taken", [])
     if not isinstance(new, str) or not (pause is None or isinstance(pause, str) and KEY.fullmatch(pause)) \
-            or not isinstance(create, bool):
+            or not isinstance(create, bool) or not isinstance(taken, list) or any(not isinstance(t, str) for t in taken):
         fail("bad-input")
+    taken = set(taken) - {old}
     src = _name(folder, old)
     key = _md5((folder + "/" + old).encode("utf-8"))
     locks = []
@@ -431,30 +458,37 @@ def cmd_rename(folder, pdirs):
             fail("missing")
         if there and new == old:
             out({"ok": True, "title": old, "created": False})
-        title = unique_title(folder, new, own=old if there else None)
-        if there and title == old:
-            out({"ok": True, "title": old, "created": False})
-        records = []
-        try:
-            # a new note under the old title (a name that cleans to it) moves nothing: no record
-            if held and pause is not None and title != old:
-                record = json.dumps({"pause": pause, "folder": folder, "from": old, "to": title, "created": not there,
-                                     "dev": st.st_dev if st and there else None,
-                                     "ino": st.st_ino if st and there else None}).encode("utf-8")
-                for pdir in held:
-                    records.append(os.path.join(pdir, key + ".moved"))
-                    _copy_new(records[-1], io.BytesIO(record), prefix="." + key + ".")
-            if there:
-                os.rename(src, os.path.join(folder, title + ".md"))
-            else:
-                os.close(os.open(os.path.join(folder, title + ".md"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        except BaseException:
-            for record in records:
-                try:
-                    os.unlink(record)
-                except OSError:
-                    pass
-            raise
+        while True:
+            title = unique_title(folder, new, own=old if there else None, taken=taken)
+            if there and title == old:
+                out({"ok": True, "title": old, "created": False})
+            dst = os.path.join(folder, title + ".md")
+            records = []
+            try:
+                # a new note under the old title (a name that cleans to it) moves nothing: no record
+                if held and pause is not None and title != old:
+                    record = json.dumps({"pause": pause, "folder": folder, "from": old, "to": title,
+                                         "created": not there, "dev": st.st_dev if st and there else None,
+                                         "ino": st.st_ino if st and there else None}).encode("utf-8")
+                    for pdir in held:
+                        records.append(os.path.join(pdir, key + ".moved"))
+                        _copy_new(records[-1], io.BytesIO(record), prefix="." + key + ".")
+                _before_move(dst)
+                if there:
+                    _move(src, dst)
+                else:
+                    os.close(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+                break
+            except BaseException as e:
+                for record in records:
+                    try:
+                        os.unlink(record)
+                    except OSError:
+                        pass
+                # something took the title after the pick (a commit of that note holds another lock): the next free one
+                if isinstance(e, FileExistsError) and os.path.lexists(dst):
+                    continue
+                raise
     finally:
         for lock in locks:
             os.close(lock)

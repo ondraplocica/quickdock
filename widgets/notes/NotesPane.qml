@@ -130,6 +130,8 @@ Item {
             if (d.renaming === from) return;
             d.renaming = from;
             pane.store.rename(from, to, t => {
+                // the pane is gone: the window closed while the rename ran (a settle that failed keeps it running)
+                if (!d) return;
                 d.renaming = "";
                 // the buffer is on the new title by now; a refused rename shows the old one again
                 if (!titleInput.activeFocus) titleInput.text = pane.title;
@@ -298,7 +300,8 @@ Item {
                     if (!pane.store) return;
                     searchInput.text = "";
                     pane.store.create("", t => {
-                        if (t === "") return;
+                        // "": it failed; no pane: the window closed meanwhile
+                        if (t === "" || !pane) return;
                         pane.openRequested(t);
                         pane.focusTitle();
                     });
