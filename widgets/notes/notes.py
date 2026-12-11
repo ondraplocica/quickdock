@@ -29,8 +29,10 @@ none of the note's saves is skipped, and with no lock at all nothing is written 
 seq of the newest save written for the note. A second folder holds what a buffer saved on destruction while the first
 couldn't be written; a folder that doesn't exist and can't be made holds nothing. The save from stdin goes in by its seq
 among the pending ones. A save whose seq is at or below the lock file's (a newer save was written before: one from
-stdin, or one sent on late after a rename) is kept as a conflict copy instead, unless the note holds its text or it is
-that newest save itself, so a note never goes back to an older text.
+stdin, or one sent on late after a rename) is kept as a conflict copy instead, unless the note holds its text, so a note
+never goes back to an older text. Such a save is still written when its base is the note on disk: it was made from that
+very version, so it can't set the note back. That is the case after the clock went back (a new buffer's seqs are then
+lower than the lock file's).
 key = md5 hex of folder + "/" + title, seq = <13-digit ms>-<6-digit counter>, base = hash of the version the buffer last
 read or saved (null: none); a save may also have "pause" (see "A rename"). For each save: a target that isn't a regular
 file -> "not-a-note", a note without write permission -> "read-only", and a missing folder while base isn't null (a
@@ -583,6 +585,13 @@ def _write(key, folder, title, data, base):
     raise OSError(errno.EAGAIN, "the note keeps changing", target)
 
 
+def _made_from_disk(save):
+    """Whether a save's base is the version of the note on disk now."""
+    _, folder, title, _, base = save
+    found = _disk(os.path.join(folder, title + ".md"))
+    return base is not None and found is not None and _md5(found[0]) == base
+
+
 def _keep(key, folder, title, data, base):
     """A save older than one already written: kept as a conflict copy unless the note holds its text; returns the
     copy's title or None."""
@@ -748,12 +757,12 @@ def _commit_key(pdirs, key, sent=None, dests=None):
             saves = sorted(saves + [(sent[0], len(pdirs), None, sent[1], None)], key=lambda s: s[:2])
         done, conflict = None, None
         for seq, _, p, save, _ in saves:
-            if seq <= last:                                  # a newer save is in already, or this one is
-                conflict = (_keep(*save) if seq < last else None) or conflict
+            if seq <= last and not _made_from_disk(save):   # a newer save is in already, or this one is
+                conflict = _keep(*save) or conflict
             else:
                 conflict = _write(*save) or conflict
                 done = _md5(save[3])
-                last = seq
+                last = max(last, seq)
                 _mark(locks, last)
             if p is not None:
                 os.unlink(p)
