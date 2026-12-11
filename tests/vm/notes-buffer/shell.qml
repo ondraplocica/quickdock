@@ -33,15 +33,25 @@ ShellRoot {
         // destroys buffer i, as closing a view or rebuilding the bar does
         function drop(i: int): void { root.bufs[i].destroy(); }
         function open(i: int, title: string): void { root.bufs[i].title = title; }
-        // what the store does around a rename or trash of the note
+        // what the store does around a trash of the note
         function freeze(i: int, on: bool): void { root.bufs[i].frozen = on; }
+        // what the store does around a rename: pause, and after the file moved, moved()
+        function pause(i: int, on: bool): void { root.bufs[i].paused = on; }
+        function moved(i: int, from: string, to: string, created: bool): void {
+            root.bufs[i].moved(Quickshell.env("NB_DIR"), from, to, created);
+        }
+        // what a view does when it opens
+        function recheck(i: int): void { root.bufs[i].recheck(); }
         // a new buffer i (after drop) on another note
         function make(i: int, title: string): void { root.bufs[i] = root.make(title); }
+        function title(i: int): string { return root.bufs[i].title; }
         function text(i: int): string { return root.bufs[i].text; }
         function dirty(i: int): bool { return root.bufs[i].dirty; }
         function ready(i: int): bool { return root.bufs[i].ready; }
         function error(i: int): string { return root.bufs[i].error; }
         function unsaved(i: int): int { return root.bufs[i].unsaved; }
+        function existed(i: int): bool { return root.bufs[i].existed; }
+        function lost(i: int): bool { return root.bufs[i].lost; }
         function md5(t: string): string { return Qt.md5(t); }
     }
 }

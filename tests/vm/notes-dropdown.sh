@@ -2,12 +2,15 @@
 # Notes dropdown check on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
 #   tests/vm/notes-dropdown.sh
 # Stops the dock from ~/quickdock on the VM (closeAll first, then that one quickshell by PID), gives the VM's
-# config/dock.json a bar with only the notes tile and no widgetConfig.notes (the file is put back when the script
-# ends), empties the default notes folder (~/.local/share/quickdock/notes) and the pending folders, writes the old
-# single notes file (~/.local/share/quickdock/notes.md) = "old text", starts the dock and drives it with
-# `ipc call dock action notes ...`, `toggle notes`, wtype and ydotool. Prints "PASS <case>" or "FAIL <case>: <detail>"
-# for each case, then checks the dock's log (~/dock.log on the VM). Exits 1 if anything failed. Stops the dock at the
-# end.
+# config/dock.json a bar with only the notes tile and no widgetConfig.notes (a copy under a new name,
+# dock.json.notes-dropdown.XXXXXX, is put back when the script ends), empties the default notes folder
+# (~/.local/share/quickdock/notes), the folders the later cases use and the pending folders, writes the old single notes
+# file (~/.local/share/quickdock/notes.md) = "old text", starts the dock and drives it with
+# `ipc call dock action notes ...`, `toggle notes`, wtype and ydotool. The dock builds a bar per screen: with one
+# monitor the script adds a headless output (removed at the end, after the dock stopped), so there are always two
+# notes tiles on one note store. Prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the dock's
+# log (~/dock.log on the VM). The last cases stop the dock with SIGTERM and start it again. Exits 1 if anything failed.
+# Stops the dock at the end.
 # Screenshots: the dot on the tile is found by comparing the bars (layer surfaces from `hyprctl layers`) before and
 # after; the dropdown by comparing the screen with it closed and open; the list in it is read with tesseract. The
 # title field is clicked with `hyprctl dispatch movecursor` and `sudo -n ydotool click`. Assumes monitors at scale 1.
@@ -20,12 +23,17 @@ VM=${VM:-vm}
 failed=0
 tmp=$(mktemp -d)
 
-# On the VM: N notes folder, OLD the old single file, CFG the dock's config; Q = `quickshell ipc ... call dock`;
+# On the VM: N notes folder, OLD the old single file, CFG the dock's config, M and RO the folders of the option cases,
+# PD the pending folder; Q = `quickshell ipc ... call dock`;
 # W <tenths> <cmd...> waits until cmd succeeds; is <title> <text>: the note holds exactly the text (printf %b);
 # show <title>: the note with line breaks as "\n"; waitfor <title> <text> [tenths]: "ok" once the note holds the text,
 # else what it holds; pinned: widgetConfig.notes.pinned of dock.json as compact JSON; waitpin <json>: pinned once it is
-# that (3 s at most); stop: the dock from ~/quickdock, the safe way; start: starts it; up: waits until it answers.
+# that (3 s at most); setfolder <folder>: widgetConfig.notes.folder ("" removes it), written in place as the dock
+# would; dock: the PIDs of the dock from ~/quickdock; stop: that dock, the safe way; start: starts it; up: waits until
+# it answers.
 pre='N=$HOME/.local/share/quickdock/notes OLD=$HOME/.local/share/quickdock/notes.md CFG=$HOME/quickdock/config/dock.json
+    M=$HOME/.local/share/quickdock/notes-moved RO=$HOME/.local/share/quickdock/notes-ro
+    PD=${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending
     Q() { quickshell -p "$HOME/quickdock" ipc call dock "$@"; }
     W() { local i; for i in $(seq "$1"); do "${@:2}" && return 0; sleep 0.1; done; return 1; }
     is() { [ "$(cat "$N/$1.md" 2>/dev/null; echo .)" = "$(printf "%b." "$2")" ]; }
@@ -35,12 +43,19 @@ pre='N=$HOME/.local/share/quickdock/notes OLD=$HOME/.local/share/quickdock/notes
 c = json.load(open(sys.argv[1]))
 print(json.dumps(((c.get(\"widgetConfig\") or {}).get(\"notes\") or {}).get(\"pinned\"), separators=(\",\", \":\")))" "$CFG"; }
     waitpin() { want=$1; W 30 eval "[ \"\$(pinned)\" = \"\$want\" ]"; pinned; }
-    stop() {
-        Q closeAll > /dev/null 2>&1; sleep 1.5
-        for p in $(pgrep -x quickshell); do
-            tr "\0" " " < /proc/$p/cmdline | grep -q -- "-p $HOME/quickdock \$" && kill $p
-        done; true
-    }
+    setfolder() { python3 -c "import json, sys
+c = json.load(open(sys.argv[1]))
+w = c.setdefault(\"widgetConfig\", {}).setdefault(\"notes\", {})
+if sys.argv[2]: w[\"folder\"] = sys.argv[2]
+else: w.pop(\"folder\", None)
+s = json.dumps(c, indent=2) + \"\\n\"
+with open(sys.argv[1], \"r+\") as f:
+    f.truncate(0)
+    f.write(s)" "$CFG" "$1"; }
+    dock() { for p in $(pgrep -x quickshell); do
+            tr "\0" " " < /proc/$p/cmdline | grep -q -- "-p $HOME/quickdock \$" && echo $p
+        done; true; }
+    stop() { Q closeAll > /dev/null 2>&1; sleep 1.5; for p in $(dock); do kill $p; done; true; }
     start() { (cd ~; setsid quickshell -p "$HOME/quickdock" > ~/dock.log 2>&1 < /dev/null &); }
     up() { W 150 eval "quickshell -p \$HOME/quickdock ipc show 2>/dev/null | grep -q \"target dock\""; }
     '
@@ -57,18 +72,30 @@ expect() {   # expect <case> <title> <text, "\n" for line breaks> [tenths]
     if [ "$out" = ok ]; then pass "$1"; else fail "$1" "expected [$3], got [$out]"; fi
 }
 
+# bak: the copy of dock.json to put back ("none": there was none); output: the headless output this script added
+bak="" output=""
 cleanup() {
-    r 'stop
-        if [ -e "$CFG.notes-dropdown" ]; then mv -f "$CFG.notes-dropdown" "$CFG"; fi
-        if [ -e "$CFG.notes-dropdown-none" ]; then rm -f "$CFG" "$CFG.notes-dropdown-none"; fi'
+    r "stop
+        chmod -R u+rwx \"\$N\" \"\$RO\" 2>/dev/null
+        if [ '$bak' = none ]; then rm -f \"\$CFG\"; elif [ -n '$bak' ]; then mv -f '$bak' \"\$CFG\"; fi
+        if [ -n '$output' ]; then hyprctl output remove '$output' > /dev/null; fi"
     rm -rf "$tmp"
 }
 trap cleanup EXIT
 
-# --- set up: the dock stopped, a bar with only the notes tile, an empty notes folder and the old single file
-r 'stop
-    if [ -e "$CFG" ]; then cp -p "$CFG" "$CFG.notes-dropdown"; else : > "$CFG.notes-dropdown-none"; fi
-    python3 - "$CFG" <<"EOF"
+# --- set up: the dock stopped, two screens at least, a bar with only the notes tile, an empty notes folder and the
+# old single file. The copy of dock.json gets a name of its own, so an earlier run's copy is never overwritten.
+bak=$(r 'stop
+    if [ -e "$CFG" ]; then b=$(mktemp "$CFG.notes-dropdown.XXXXXX") && cp -p "$CFG" "$b" && echo "$b"; else echo none; fi')
+if [ -z "$bak" ]; then
+    echo "FAIL set up: no copy of dock.json"
+    exit 1
+fi
+if [ "$("$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" -lt 2 ]; then
+    output=NOTES-TEST
+    "$VM" run "hyprctl output create headless $output" > /dev/null
+fi
+r 'python3 - "$CFG" <<"EOF"
 import json, os, sys
 p = sys.argv[1]
 src = p if os.path.exists(p) else os.path.join(os.path.dirname(p), "dock.default.json")
@@ -78,7 +105,8 @@ c["widgets"] = ["@center", "notes"]
 json.dump(c, open(p + ".tmp", "w"), indent=2)
 EOF
     mv -f "$CFG.tmp" "$CFG"
-    rm -rf "$N" "${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending" "$XDG_RUNTIME_DIR/quickdock/notes-pending"
+    chmod -R u+rwx "$N" "$RO" 2>/dev/null
+    rm -rf "$N" "$M" "$RO" "$PD" "$XDG_RUNTIME_DIR/quickdock/notes-pending"
     mkdir -p "$(dirname "$OLD")" && printf "old text" > "$OLD" && touch -d "2026-01-02 03:04:05" "$OLD"
     start'
 if ! r up; then
@@ -181,10 +209,23 @@ at() { python3 -c "import sys; s = float(sys.argv[5]); print(round(int(sys.argv[
 # scaled <n> -> round(n * dropScale)
 scaled() { python3 -c "import sys; print(round(float(sys.argv[1]) * float(sys.argv[2])))" "$1" "$s"; }
 
-# --- import: the old file became Scratch, and is unchanged
-out=$(r 'W 50 test -e "$N/Scratch.md"; show Scratch; echo "|$(cat "$OLD")|$(stat -c %Y "$OLD")"')
-if [ "$out" = "old text|old text|$(r 'date -d "2026-01-02 03:04:05" +%s')" ]; then pass "import"
-else fail "import" "Scratch|old file|mtime: [$out]"; fi
+# logcheck <case>: the plan's check of the dock's log, and nothing from widgets/notes but the one line per editor when
+# org.kde.syntaxhighlighting is missing
+logcheck() {
+    local log
+    log=$("$VM" run 'grep -E "ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+" ~/dock.log |
+        grep -v -e "widget failed" -e "AccountsService/icons"
+        grep -a "widgets/notes/" ~/dock.log |
+        grep -av "Highlight.qml\[2:1\]: module \"org.kde.syntaxhighlighting\" is not installed"')
+    if [ -z "$log" ]; then pass "$1"; else echo "FAIL $1:"; echo "$log"; failed=1; fi
+}
+
+# --- import: the old file became Scratch, and is unchanged; the bars share one store, so it is imported once
+bars=$(wc -w <<< "$layers")
+if [ "$bars" -ge 2 ]; then pass "bars: $bars"; else fail "bars" "$bars, expected two at least"; fi
+out=$(r 'W 50 test -e "$N/Scratch.md"; sleep 2; LC_ALL=C ls -A "$N" | tr "\n" "|"; show Scratch; echo "|$(cat "$OLD")|$(stat -c %Y "$OLD")"')
+if [ "$out" = "Scratch.md|old text|old text|$(r 'date -d "2026-01-02 03:04:05" +%s')" ]; then pass "import"
+else fail "import" "folder|Scratch|old file|mtime: [$out]"; fi
 
 # --- new and type: the note is on disk 1.5 s after typing; the dot shows on the tile
 park
@@ -206,7 +247,26 @@ read -r n bw bh < <(img bars bar0 bar1)
 if [ "${n:-0}" -gt 0 ] && [ "$bw" -le 16 ] && [ "$bh" -le 16 ]; then pass "dot"
 else fail "dot" "change on the bars: ${n:-0} pixels, ${bw:-0}x${bh:-0}"; fi
 
-# --- rename through the title field: click it, select all, type, Enter
+# --- several bars: each bar's tile opens its dropdown on the same note, so what is typed in each lands there
+typed="" i=0
+for rect in $layers; do
+    i=$((i + 1))
+    IFS=, read -r lx ly lw lh <<< "$rect"
+    click $((lx + lw / 2)) $((ly + lh / 2))
+    sleep 2
+    key -- "$i"
+    typed=$typed$i
+    sleep 0.5
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+done
+park
+expect "several bars: one note" Shopping "- [ ] eggs$typed"
+out=$(rq show Scratch)
+[ "$out" = "old text" ] || fail "several bars: one note" "Scratch holds [$out]"
+
+# --- rename through the title field: click it, select all, type, Enter; keys typed right after Enter land in the
+# renamed note
 r 'Q toggle notes' > /dev/null
 sleep 3
 park
@@ -225,10 +285,11 @@ if [ $geo = 1 ]; then
     sleep 0.5
     ctrl a
     key -- "Shop/ping"
-    key -k Return
+    r 'wtype -k Return; wtype " now"' > /dev/null
 fi
-out=$(r 'W 30 eval "[ -e \"\$N/Shop-ping.md\" ] && [ ! -e \"\$N/Shopping.md\" ]"; LC_ALL=C ls -A "$N" | tr "\n" "|"; show Shop-ping')
-if [ "$out" = "Scratch.md|Shop-ping.md|- [ ] eggs" ]; then pass "rename"; else fail "rename" "folder|Shop-ping: [$out]"; fi
+out=$(r 'W 30 eval "[ -e \"\$N/Shop-ping.md\" ] && [ ! -e \"\$N/Shopping.md\" ]"; LC_ALL=C ls -A "$N" | tr "\n" "|"')
+if [ "$out" = "Scratch.md|Shop-ping.md|" ]; then pass "rename"; else fail "rename" "folder: [$out]"; fi
+expect "type right after rename" Shop-ping "- [ ] eggs$typed now"
 
 # --- pin
 r 'Q action notes "pin Scratch"' > /dev/null
@@ -270,9 +331,15 @@ if [ "$out" = "$(printf '.trash|Shop-ping.md|1\nold text')" ]; then pass "trash"
 out=$(rq waitpin '[]')
 if [ "$out" = '[]' ]; then pass "trash unpins"; else fail "trash unpins" "pinned = $out"; fi
 
-# --- close within 700 ms: type, close at once
-r 'wtype -M ctrl -k End -m ctrl && wtype " milk" && Q toggle notes' > /dev/null
-expect "close within 700 ms" Shop-ping '- [ ] eggs milk'
+# --- close within 700 ms: type, close at once. The note has the text sooner than the save 700 ms after the last key
+# could give it, so only the close can have saved it.
+out=$(r 'wtype -M ctrl -k End -m ctrl && wtype " milk"; s=$(date +%s%N); Q toggle notes
+    want="- [ ] eggs'"$typed"' now milk"
+    while ! is Shop-ping "$want" && [ $(( ($(date +%s%N) - s) / 1000000 )) -lt 550 ]; do sleep 0.02; done
+    ms=$(( ($(date +%s%N) - s) / 1000000 ))
+    if is Shop-ping "$want"; then echo "ok $ms"; else echo "$(show Shop-ping) after $ms ms"; fi')
+read -r st ms <<< "$out"
+if [ "$st" = ok ] && [ "$ms" -lt 650 ]; then pass "close within 700 ms ($ms ms)"; else fail "close within 700 ms" "[$out]"; fi
 
 # --- + makes a note with its title selected; Enter names it and goes to the editor
 r 'Q toggle notes' > /dev/null
@@ -298,13 +365,18 @@ else
     [ "$out" = 0 ] || fail "+ leaves no Untitled" "$out Untitled notes"
 fi
 
-# --- trash the open note: the newest note takes its place, with its cursor where it was
+# --- trash the open note: the newest note takes its place, with its cursor where it was, also when an older pinned
+# note heads the list
+r 'printf aged > "$N/Aged.md" && touch -d "2020-01-01" "$N/Aged.md"; Q action notes "pin Aged"' > /dev/null
+rq waitpin '["Aged"]' > /dev/null
 r 'Q action notes "open Shop-ping"' > /dev/null
 sleep 1.5
 r 'Q action notes "trash Shop-ping"' > /dev/null
 sleep 3
 key -- "!"
 expect "trash the open note: the newest opens" Later 'later!'
+out=$(rq show Aged)
+[ "$out" = aged ] || fail "trash the open note: the newest opens" "Aged holds [$out]"
 
 # --- Delete asks again; the second click (within 3 s) trashes the note
 park
@@ -323,15 +395,108 @@ else
 fi
 
 # --- no notes left: the dropdown is on Scratch, which typing writes
-sleep 2
+r 'Q action notes "trash Aged"' > /dev/null
+sleep 3
 key -- "s"
 expect "no notes left: typing makes Scratch" Scratch 's'
 
-# --- log: the plan's check, and nothing from widgets/notes but the one line per editor when
-# org.kde.syntaxhighlighting is missing
-log=$("$VM" run 'grep -E "ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+" ~/dock.log |
-    grep -v -e "widget failed" -e "AccountsService/icons"
-    grep -a "widgets/notes/" ~/dock.log |
-    grep -av "Highlight.qml\[2:1\]: module \"org.kde.syntaxhighlighting\" is not installed"')
-if [ -z "$log" ]; then pass "log clean"; else echo "FAIL log:"; echo "$log"; failed=1; fi
+# --- a note deleted outside the dock gives way to another note before the dropdown takes keys, so the deleted file
+# stays gone. First while the dropdown shows it (no list is read then), then while the dropdown is closed, with keys
+# typed as soon as it opens.
+r 'Q action notes "new Gone"' > /dev/null
+sleep 1.5
+key -- "g"
+out=$(rq waitfor Gone g)
+sleep 1
+r 'rm "$N/Gone.md"' > /dev/null
+sleep 2
+key -- "q"
+out="$out $(r 'sleep 2; echo "Gone.md=$(show Gone) Scratch=$(show Scratch)"')"
+if [ "$out" = "ok Gone.md=(no file) Scratch=sq" ]; then pass "a note deleted outside gives way, open"
+else fail "a note deleted outside gives way, open" "[$out]"; fi
+r 'Q action notes "new Gone"' > /dev/null
+sleep 1.5
+key -- "h"
+out=$(rq waitfor Gone h)
+r 'Q toggle notes' > /dev/null
+sleep 1.5
+r 'rm "$N/Gone.md"' > /dev/null
+sleep 2
+r 'Q toggle notes; wtype w' > /dev/null
+out="$out $(r 'sleep 2; echo "Gone.md=$(show Gone) Scratch=$(show Scratch)"')"
+if [ "$out" = "ok Gone.md=(no file) Scratch=sqw" ]; then pass "a note deleted outside gives way, closed"
+else fail "a note deleted outside gives way, closed" "[$out]"; fi
+
+# --- a save that couldn't be written holds rename and trash back: neither moves the note, and the pane says Couldn't
+# save. The note turns read-only right after a key (before its save), but the folder doesn't, so the file could be
+# moved: only the store holds it. Once the note can be written, the save goes in (closing the dropdown tries again at
+# once).
+n0=$(r 'ls -A "$N/.trash" | grep -c "^Scratch "')
+r 'wtype x; chmod 444 "$N/Scratch.md"' > /dev/null
+sleep 2.5
+if [ $geo = 1 ]; then
+    read -r tx ty < <(at 260 28)
+    click "$tx" "$ty"
+    sleep 0.5
+    ctrl a
+    key -- "Held"
+    key -k Return
+fi
+r 'Q action notes "trash Scratch"' > /dev/null
+sleep 1
+park
+sleep 0.5
+shot held
+read -r ex ey < <(at 208 44)
+ew2=$(scaled 300) eh2=$(scaled 20)
+err=$(img ocr held "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
+out=$(r 'LC_ALL=C ls -A "$N" | tr "\n" "|"; ls -A "$N/.trash" | grep -c "^Scratch "')
+if [ "$out" = ".trash|Scratch.md|$n0" ] && [[ $err == *save* ]]; then pass "rename and trash wait for a held save"
+else fail "rename and trash wait for a held save" "folder|trashed: [$out], error line: [$err]"; fi
+r 'chmod 644 "$N/Scratch.md"; Q toggle notes' > /dev/null
+expect "the held save goes in" Scratch 'sqwx'
+r 'Q toggle notes' > /dev/null
+sleep 2
+
+# --- the folder option changed while the dock runs: the list and the dropdown move to the new folder
+r 'setfolder "~/.local/share/quickdock/notes-moved"' > /dev/null
+sleep 3
+key -- "m"
+out=$(r 'N=$M; waitfor Scratch m')
+r 'Q action notes "new Moved"' > /dev/null
+out="$out $(r 'W 30 test -e "$M/Moved.md"; LC_ALL=C ls -A "$M" | tr "\n" "|"; show Scratch')"
+if [ "$out" = "ok Moved.md|Scratch.md|sqwx" ]; then pass "folder changed while running"
+else fail "folder changed while running" "[$out]"; fi
+
+logcheck "log clean"
+
+# --- closeAll, then SIGTERM at once, as a restart does: the text is on disk, in the note or as a pending save the next
+# start writes
+sleep 1.5
+out=$(r 'wtype "kept"; Q closeAll; for p in $(dock); do kill -TERM $p; done; sleep 1
+    if N=$M is Moved kept; then echo note; elif grep -qs "\"text\":\"kept\"" "$PD"/*.json; then echo pending; else echo none; fi')
+case $out in
+    note|pending) pass "closeAll, then SIGTERM: on disk ($out)";;
+    *) fail "closeAll, then SIGTERM: on disk" "[$out] $(r 'N=$M; show Moved')";;
+esac
+
+# --- start again with a read-only, empty notes folder and the old file: the import fails and the pane says so
+r 'W 30 eval "[ -z \"\$(dock)\" ]"; mkdir -p "$RO" && chmod 500 "$RO"; setfolder "~/.local/share/quickdock/notes-ro"; start' > /dev/null
+if ! r up; then
+    fail "start again" "the dock does not answer"
+else
+    sleep 5
+    out=$(r 'N=$M; waitfor Moved kept')
+    if [ "$out" = ok ]; then pass "the next start writes it"; else fail "the next start writes it" "Moved holds [$out]"; fi
+    r 'Q toggle notes' > /dev/null
+    sleep 3
+    park
+    sleep 1
+    shot ro
+    err=$(img ocr ro "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
+    if [[ $err == *open* ]]; then pass "a failed import shows"; else fail "a failed import shows" "error line: [$err]"; fi
+    r 'Q toggle notes' > /dev/null
+    sleep 1
+    logcheck "log clean after the restart"
+fi
 exit $failed

@@ -190,3 +190,27 @@ test("sort: ties, nothing pinned, input left alone", () => {
   assert.deepEqual(plain(N.sortNotes([], ["x"])), []);
   assert.deepEqual(plain(N.sortNotes([{ title: "B", mtime: 1 }, { title: "a", mtime: 1 }], []).map(n => n.title)), ["a", "B"]);
 });
+
+// `action notes "open <title>"` cleans the title as `notes.py new` does (safe_title there): each case runs both.
+const TITLE_CASES = [
+  "Shop/ping", "a\\b", "  ..hidden. ", ". . .", "", "   ", "tab\there", "line\nbreak", "\u0085x", "\u200bzero\u200d",
+  "rtl\u202eover", "\u2066iso\u2069", "sep\u2028x", "\ufeffbom", "\ud800lone", "end \u00a0", "\u3000wide\u3000",
+  "x".repeat(130), "\u017e".repeat(150), "\u{1f40e}".repeat(60), "ok \u{1f40e} \u017elu\u0165ou\u010dk\u00fd",
+  "a".repeat(119) + " b", "..", "Untitled",
+];
+test("safe title: the same here and in notes.py", () => {
+  const helper = resolve(dirname(fileURLToPath(import.meta.url)), "../../widgets/notes/notes.py");
+  const home = mkdtempSync(join(tmpdir(), "quickdock-notes-"));
+  try {
+    TITLE_CASES.forEach((t, i) => {
+      const dir = join(home, "n" + i);
+      const out = JSON.parse(execFileSync("python3", ["-I", helper, "new", dir],
+                                          { cwd: home, env: { ...process.env, HOME: home },
+                                            input: JSON.stringify({ title: t }) + "\n", encoding: "utf8" }));
+      assert.equal(out.ok, true, JSON.stringify(t));
+      assert.equal(N.safeTitle(t), out.title, JSON.stringify(t));
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
