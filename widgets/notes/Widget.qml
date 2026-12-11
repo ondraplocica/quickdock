@@ -85,7 +85,9 @@ Tile {
             buffer: w.core ? w.core.dropBuf : null
             cursors: w.core ? w.core.cursors : ({})
             active: !!w.core && w.core.dropHost === w
+            page: w.core ? w.core.dropPage : null
             onOpenRequested: title => w.core.open(title)
+            onPageOpened: p => w.core.dropPage = p
             onPopOutRequested: w.core.popOut()
         }
     }

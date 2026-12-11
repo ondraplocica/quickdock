@@ -11,6 +11,11 @@ import "../../core"
 // Only an `active` pane gives its editor the buffer. Each bar has its own dropdown and pane on the same buffer, and the
 // one in use is active: an editor without the buffer can't send it a stale text, and one that gets it loads the
 // buffer's text as it is now.
+// Anytype: with a query, the list ends in an ANYTYPE section with the store's Anytype matches, or its one error row.
+// Picking one reads the page and asks the owner to show it (pageOpened); while `page` is set, the editor shows it
+// read-only with no buffer, the title field holds its name, and the header has Open in Anytype and Copy all. The buffer
+// keeps its note meanwhile. Picking a note, also the one the buffer is on, asks the owner for it, which ends the page.
+// A note's header has Send to Anytype while Anytype takes the key and a space for new pages is chosen.
 Item {
     id: pane
     property NotesStore store: null
@@ -19,8 +24,11 @@ Item {
     property bool active: true
     // title -> cursor
     property var cursors: ({})
+    // the Anytype page shown instead of the buffer's note, { space, id, name, markdown }, or null
+    property var page: null
     signal openRequested(string title)
     signal popOutRequested()
+    signal pageOpened(var page)
 
     function focusEditor() {
         editor.focusText();
@@ -31,15 +39,46 @@ Item {
         titleInput.selectAll();
     }
     function open(title) {
-        if (!pane.buffer || title !== pane.buffer.title) pane.openRequested(title);
+        d.opening = "";
+        d.pageError = "";
+        if (!pane.buffer || title !== pane.buffer.title || pane.page) pane.openRequested(title);
         pane.focusEditor();
+    }
+    // an Anytype match ({ space, id, name }): read, then shown read-only
+    function openPage(r) {
+        if (!pane.store) return;
+        const key = r.space + "/" + r.id;
+        d.opening = key;
+        d.pageError = "";
+        pane.store.openAnytype(r.space, r.id, o => {
+            // the pane is gone (the window closed), or another pick came since
+            if (!d || d.opening !== key) return;
+            d.opening = "";
+            if (o.error) {
+                d.pageError = o.error;
+                return;
+            }
+            // a new title typed for the note goes in first
+            if (titleInput.activeFocus && !pane.page) d.commitTitle();
+            pane.pageOpened({ space: r.space, id: r.id, name: o.name || r.name || "", markdown: o.markdown });
+            pane.focusEditor();
+        });
     }
 
     readonly property string title: buffer ? buffer.title : ""
     // the list: the search's matches while there is a query
     readonly property var items: !store ? [] : store.query.trim() !== "" ? store.found : store.notes
+    // then the Anytype section: its header and matches, or its error
+    readonly property var rows: {
+        if (!store || store.query.trim() === "") return items;
+        const head = [{ kind: "head" }];
+        if (store.anytypeError !== "") return items.concat(head, [{ kind: "error", text: store.anytypeError }]);
+        if (store.anytype.length === 0) return items;
+        return items.concat(head, store.anytype.map(r => Object.assign({ kind: "page" }, r)));
+    }
     readonly property bool pinned: !!store && Array.prototype.indexOf.call(store.pinned || [], title) >= 0
-    readonly property string error: buffer && buffer.error !== "" ? buffer.error : store ? store.error : ""
+    readonly property string error: d.pageError !== "" ? d.pageError
+        : buffer && buffer.error !== "" ? buffer.error : store ? store.error : ""
     // a dropdown showing glass: lighter fills (WRITING_WIDGETS.md, "What you get for free")
     readonly property color fill: !!QsWindow.window && QsWindow.window.glassShown === true ? Theme.glassFill : Theme.tileFill
 
@@ -50,7 +89,14 @@ Item {
     // one search per store: a pane made later (a bar for a screen plugged in) shows the query the others filter by
     onStoreChanged: searchInput.text = store ? store.query : ""
     onActiveChanged: d.attach()
-    onItemsChanged: d.relist()
+    onRowsChanged: d.relist()
+    onPageChanged: {
+        d.attach();
+        titleInput.text = pane.page ? pane.page.name || "Untitled" : pane.title;
+        // the page from its top; a note gets its own cursor back (attach)
+        if (pane.page) editor.cursor = 0;
+        del.armed = false;
+    }
     Component.onCompleted: {
         searchInput.text = store ? store.query : "";
         d.follow();
@@ -66,6 +112,7 @@ Item {
         // one search per store: a pane hosted beside another shows the same query
         function onQueryChanged() {
             if (searchInput.text !== pane.store.query) searchInput.text = pane.store.query;
+            d.pageError = "";
         }
         // the renamed note's cursor goes with it; the buffer on it moves in place, so its cursor stays. The old title's
         // key stays, undefined: a delete could crash Qt 6.10's JS engine after many renames (see NoteBuffer's saves).
@@ -91,6 +138,8 @@ Item {
         property string renaming           // the title a rename from the title field is running for
         property string renamedTo          // the shown note was renamed to this; the buffer follows
         property string listQuery          // the query the list was last filled for
+        property string opening            // "<space>/<id>" of the Anytype page being read
+        property string pageError          // reading it failed
 
         // the buffer is on another note (or another buffer came): this note's cursor is set (the editor keeps it until
         // the note's text is in); after a rename the editor keeps its text and its cursor
@@ -98,31 +147,40 @@ Item {
             const t = pane.title, kept = d.renamedTo !== "" && t === d.renamedTo;
             d.renamedTo = "";
             d.shown = t;
+            del.armed = false;
+            send.phase = "";
+            // an Anytype page stays on screen; the note's cursor comes with the buffer when the page goes (attach)
+            if (pane.page) return;
             if (!kept) editor.cursor = pane.cursors[t] !== undefined ? pane.cursors[t] : 0;
             else if (pane.active) pane.cursors[t] = editor.cursor;
             titleInput.text = t;
-            del.armed = false;
         }
 
-        // the editor gets the buffer while the pane is active, with the note's cursor
+        // the editor gets the buffer while the pane is active and shows no Anytype page, with the note's cursor; the
+        // page's text goes in before the buffer goes, and goes after the buffer came
         function attach() {
-            const b = pane.active ? pane.buffer : null;
-            if (editor.buffer === b) return;
-            if (b) editor.cursor = pane.cursors[d.shown] !== undefined ? pane.cursors[d.shown] : 0;
-            editor.buffer = b;
+            const b = pane.active && !pane.page ? pane.buffer : null;
+            if (pane.page) editor.readOnlyText = pane.page.markdown;
+            if (editor.buffer !== b) {
+                if (b) editor.cursor = pane.cursors[d.shown] !== undefined ? pane.cursors[d.shown] : 0;
+                editor.buffer = b;
+            }
+            if (!pane.page) editor.readOnlyText = "";
         }
 
         // a new list: one read again for the same query keeps its scroll position
         function relist() {
             const same = !!pane.store && d.listQuery === pane.store.query, y = list.contentY;
             d.listQuery = pane.store ? pane.store.query : "";
-            list.model = pane.items;
+            list.model = pane.rows;
             if (!same) return;
             list.forceLayout();
             list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
         }
 
         function commitTitle() {
+            // the field holds an Anytype page's name
+            if (pane.page) return;
             const from = pane.title, to = titleInput.text.trim();
             if (from === "" || to === "" || to === from || !pane.store) {
                 titleInput.text = from;
@@ -135,7 +193,7 @@ Item {
                 if (!d) return;
                 d.renaming = "";
                 // the buffer is on the new title by now; a refused rename shows the old one again
-                if (!titleInput.activeFocus) titleInput.text = pane.title;
+                if (!titleInput.activeFocus && !pane.page) titleInput.text = pane.title;
             });
         }
     }
@@ -198,18 +256,51 @@ Item {
         clip: true
         spacing: 2
         boundsBehavior: Flickable.StopAtBounds
+        // a note, the ANYTYPE header ("head"), an Anytype match ("page") or the section's error ("error")
         delegate: Rectangle {
             id: row
             required property var modelData
-            readonly property bool current: modelData.title === pane.title
-            readonly property bool pinned: !!pane.store && Array.prototype.indexOf.call(pane.store.pinned || [], modelData.title) >= 0
+            readonly property string kind: row.modelData.kind || "note"
+            readonly property bool pick: row.kind === "note" || row.kind === "page"
+            readonly property bool current: row.kind === "note" ? !pane.page && row.modelData.title === pane.title
+                : row.kind === "page" && !!pane.page && pane.page.id === row.modelData.id
+                    && pane.page.space === row.modelData.space
+            readonly property bool pinned: row.kind === "note" && !!pane.store
+                && Array.prototype.indexOf.call(pane.store.pinned || [], row.modelData.title) >= 0
             width: list.width
-            height: 40
+            height: row.kind === "head" ? 26 : 40
             radius: 10
             color: current ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.18)
-                : rma.containsMouse ? Theme.cardHover : "transparent"
+                : pick && rma.containsMouse ? Theme.cardHover : "transparent"
             Behavior on color { ColorAnimation { duration: Theme.fast } }
+            Text {
+                visible: row.kind === "head"
+                x: 10
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 4
+                text: "ANYTYPE"
+                color: Theme.textDim
+                font.family: Theme.font
+                font.pixelSize: 10
+                font.letterSpacing: 1.2
+                font.weight: Font.DemiBold
+            }
+            Text {
+                visible: row.kind === "error"
+                x: 10
+                width: row.width - 20
+                anchors.verticalCenter: parent.verticalCenter
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: row.kind === "error" ? row.modelData.text : ""
+                color: Theme.bad
+                font.family: Theme.font
+                font.pixelSize: 11
+            }
             Row {
+                visible: row.pick
                 x: 10
                 y: row.modelData.snippet ? 4 : (row.height - height) / 2
                 width: row.width - 20
@@ -225,7 +316,7 @@ Item {
                     width: parent.width - (row.pinned ? 16 : 0)
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: row.modelData.title
+                    text: row.kind === "page" ? row.modelData.name || "Untitled" : row.modelData.title || ""
                     color: Theme.text
                     font.family: Theme.font
                     font.pixelSize: 13
@@ -236,7 +327,7 @@ Item {
                 x: 10
                 y: 21
                 width: row.width - 20
-                visible: text !== ""
+                visible: row.pick && text !== ""
                 elide: Text.ElideRight
                 maximumLineCount: 1
                 textFormat: Text.PlainText
@@ -248,9 +339,13 @@ Item {
             MouseArea {
                 id: rma
                 anchors.fill: parent
+                enabled: row.pick
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: pane.open(row.modelData.title)
+                onClicked: {
+                    if (row.kind === "page") pane.openPage(row.modelData);
+                    else pane.open(row.modelData.title);
+                }
             }
         }
     }
@@ -270,7 +365,7 @@ Item {
             verticalAlignment: TextInput.AlignVCenter
             clip: true
             selectByMouse: true
-            readOnly: pane.title === ""
+            readOnly: pane.title === "" || !!pane.page
             color: Theme.text
             selectionColor: Theme.accent
             selectedTextColor: Theme.onAccent
@@ -281,7 +376,7 @@ Item {
             onEditingFinished: d.commitTitle()
             onAccepted: pane.focusEditor()
             Keys.onEscapePressed: {
-                text = pane.title;
+                text = pane.page ? pane.page.name || "Untitled" : pane.title;
                 pane.focusEditor();
             }
         }
@@ -293,6 +388,7 @@ Item {
             spacing: 4
             IconButton {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !pane.page
                 width: 30
                 height: 30
                 radius: 15
@@ -310,7 +406,7 @@ Item {
             }
             PillButton {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: pane.title !== ""
+                visible: pane.title !== "" && !pane.page
                 small: true
                 text: pane.pinned ? "Unpin" : "Pin"
                 onClicked: pane.store.setPinned(pane.title, !pane.pinned)
@@ -319,7 +415,7 @@ Item {
                 id: del
                 property bool armed: false
                 anchors.verticalCenter: parent.verticalCenter
-                visible: pane.title !== ""
+                visible: pane.title !== "" && !pane.page
                 small: true
                 danger: armed
                 text: armed ? "Delete?" : "Delete"
@@ -334,9 +430,55 @@ Item {
                 }
                 Timer { id: disarm; interval: 3000; onTriggered: del.armed = false }
             }
+            PillButton {
+                id: send
+                // "": ready; "busy"; "sent": reads Sent for a moment; else the error's text, for a while
+                property string phase: ""
+                anchors.verticalCenter: parent.verticalCenter
+                visible: pane.title !== "" && !pane.page && !!pane.store && pane.store.anytypeOn
+                    && pane.store.anytypeSpace !== ""
+                small: true
+                danger: phase !== "" && phase !== "busy" && phase !== "sent"
+                text: phase === "sent" ? "Sent" : danger ? phase : "Send to Anytype"
+                onClicked: {
+                    if (phase === "busy") return;
+                    const title = pane.title;
+                    phase = "busy";
+                    sendDone.stop();
+                    pane.store.sendToAnytype(title, e => {
+                        // the pane is gone, or on another note now
+                        if (!d || pane.title !== title) return;
+                        send.phase = e === "" ? "sent" : e;
+                        sendDone.interval = e === "" ? 1200 : 4000;
+                        sendDone.restart();
+                    });
+                }
+                Timer { id: sendDone; onTriggered: send.phase = "" }
+            }
+            PillButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !!pane.page
+                small: true
+                text: "Open in Anytype"
+                // The deep link is an argument of the script, never part of it. gio first: xdg-open can't open it on an
+                // AppImage install under Hyprland (the desktop file quotes the program's path).
+                onClicked: {
+                    const p = pane.page;
+                    const link = "anytype://object?objectId=" + encodeURIComponent(p.id) + "&spaceId="
+                        + encodeURIComponent(p.space);
+                    Dock.launch(["sh", "-c", "gio open \"$1\" || xdg-open \"$1\"", "sh", link]);
+                }
+            }
+            PillButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !!pane.page
+                small: true
+                text: editor.copiedAll ? "Copied" : "Copy all"
+                onClicked: editor.copyAll()
+            }
             IconButton {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: !pane.inWindow
+                visible: !pane.inWindow && !pane.page
                 width: 30
                 height: 30
                 radius: 15

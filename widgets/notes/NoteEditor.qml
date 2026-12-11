@@ -22,7 +22,8 @@ import "notes.js" as N
 // - Enter at the end of a list item starts the next one; Enter on an empty item ends the list (notes.js enterAction).
 //   Shift+Enter is a plain line break.
 // - Ctrl+click on an http(s) URL opens it. Each fenced code block has a Copy button at the right end of its opening
-//   fence line.
+//   fence line. copyAll() copies the whole text (the pane's Copy all, for an Anytype page); copiedAll is true for a
+//   moment once it is on the clipboard.
 Item {
     id: ed
     property NoteBuffer buffer: null
@@ -31,9 +32,13 @@ Item {
     // the note's text is in, then clamped.
     property int cursor: 0
     readonly property bool editable: !!buffer && buffer.ready
+    readonly property bool copiedAll: d.copied === -2
 
     function focusText() {
         area.forceActiveFocus();
+    }
+    function copyAll() {
+        copier.createObject(ed, { input: d.raw, line: -2 });
     }
 
     onCursorChanged: {
@@ -72,7 +77,7 @@ Item {
         property var redoPair: null
         // where the Copy buttons go: [{ line (of the opening fence, 0-based), y, h }]
         property var blocks: []
-        property int copied: -1             // the line of the block whose button reads "Copied"
+        property int copied: -1             // the line of the block whose button reads "Copied"; -2: copyAll()
 
         function clamp(p) {
             return Math.max(0, Math.min(p, area.length));

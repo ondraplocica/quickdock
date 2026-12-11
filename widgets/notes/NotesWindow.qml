@@ -38,7 +38,9 @@ FloatingWindow {
         store: win.owner ? win.owner.store : null
         buffer: win.owner ? win.owner.winBuf : null
         cursors: win.owner ? win.owner.cursors : ({})
+        page: win.owner ? win.owner.winPage : null
         onOpenRequested: title => win.owner.openInWindow(title)
+        onPageOpened: p => win.owner.winPage = p
     }
     Component.onCompleted: pane.focusEditor()
 }

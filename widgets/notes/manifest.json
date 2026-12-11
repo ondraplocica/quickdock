@@ -4,6 +4,7 @@
   "description": "Markdown notes in a folder (~/.local/share/quickdock/notes by default): search, checkboxes, pins",
   "version": "0.2.0",
   "icon": "sticky_note_2",
+  "settings": true,
   "options": [
     {"key": "folder", "type": "path", "label": "Notes folder", "default": "~/.local/share/quickdock/notes"}
   ]

@@ -26,6 +26,9 @@ import "notes.js" as N
 // - Saves: 700 ms after typing stops (NoteBuffer), when a dropdown or the window closes, and on Dock's closeAll, which
 //   every restart runs first: Component.onDestruction doesn't run when the dock gets SIGTERM. The last Widget's
 //   release saves too, and the window goes with the core.
+// - Anytype: each view can show an Anytype page read-only instead of its note (dropPage, winPage: the panes of that view
+//   share it, as they share its buffer). Its buffer keeps the note meanwhile, untouched; the page goes when the view
+//   picks a note (open, openInWindow, also the note it is on) and when the window closes.
 // - action(), for keys and tests: `new <title>`, `open <title>` (the dropdown's note, its title cleaned as `new` cleans
 //   it; neither opens the dropdown), `pin <title>` (pins, or unpins a pinned note), `trash <title>` (no second click),
 //   `search <query>` (both views show the same search) and `popout`.
@@ -45,6 +48,9 @@ Item {
     // the views' notes, "" for none
     readonly property string dropTitle: dropBuffer.title
     readonly property string winTitle: winBuffer.title
+    // the Anytype page a view shows instead of its note, { space, id, name, markdown }, or null
+    property var dropPage: null
+    property var winPage: null
     // the window is open (it unloads 50 ms after it closes, as the settings window does)
     property bool winOpen: false
     // a rename (paused) or trash (frozen) holds a buffer
@@ -73,6 +79,7 @@ Item {
             core.focusWindow();
             return;
         }
+        core.dropPage = null;
         if (core.holding) {
             d.wait("open", title);
             return;
@@ -84,7 +91,9 @@ Item {
     // window is closed: a request that waited for a hold and outlived the window would put winBuf on a note no window
     // shows, and take it from the dropdown.
     function openInWindow(title) {
-        if (!core.winOpen || title === "" || title === winBuffer.title) return;
+        if (!core.winOpen || title === "") return;
+        core.winPage = null;
+        if (title === winBuffer.title) return;
         if (core.holding) {
             d.wait("window", title);
             return;
@@ -129,6 +138,7 @@ Item {
         if (!core.winOpen) return;
         winBuffer.flush();
         if (d.waiting && d.waiting.kind === "window") d.waiting = null;
+        core.winPage = null;
         core.winOpen = false;
         winBuffer.title = "";
         winClose.restart();
@@ -236,6 +246,7 @@ Item {
         folder: core.folder
         instanceId: core.instanceId
         pinned: Array.isArray(core.config.pinned) ? core.config.pinned : []
+        anytypeSpace: typeof core.config.anytypeSpace === "string" ? core.config.anytypeSpace : ""
         buffers: [dropBuffer, winBuffer]
         viewOpen: (!!core.dropHost && core.dropHost.dropOpen) || core.winOpen
         onGone: title => {

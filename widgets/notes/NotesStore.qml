@@ -35,6 +35,11 @@ import "notes.js" as N
 //   fails; "Couldn't open" after a failed import, until an import succeeds or the folder changes.
 // - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
 //   step.
+// - Anytype (notes.py at-*, which reads the key from its credential file): with a query, the search of Anytype's pages
+//   runs beside the local one, one request at a time; a query typed meanwhile runs once the answer is in, and only the
+//   answer for the query in the field counts. `anytype` holds its pages, `anytypeError` the text of its error row:
+//   none at all without a key (no Anytype section). `anytypeOn`: the last Anytype call got through (checked on start
+//   and when a view opens), so a note can be sent to anytypeSpace. Nothing here changes a page that is there already.
 Item {
     id: store
     // absolute, no trailing "/"; "" while the owner's config isn't in (nothing is read until then)
@@ -48,6 +53,13 @@ Item {
     property string query: ""
     // pinned first, each group newest first
     readonly property var notes: N.sortNotes(d.raw, pinned)
+    // the Anytype space new pages go to (widgetConfig.<instanceId>.anytypeSpace), "" for none
+    property string anytypeSpace: ""
+    // the Anytype pages that match query: [{ id, space, name, type, snippet }], newest change first ([] for none)
+    readonly property var anytype: query.trim() === "" ? [] : d.atFound
+    // the Anytype section's error row ("" for none)
+    readonly property string anytypeError: query.trim() === "" ? "" : d.atError
+    readonly property bool anytypeOn: d.atState === "ok"
     // the local matches for query, in the same order ([] for an empty query)
     readonly property var found: {
         const q = query.trim();
@@ -159,6 +171,44 @@ Item {
             store.refresh();
         });
     }
+    // Whether Anytype takes the key now (anytypeOn).
+    function checkAnytype() {
+        d.run(["at-status"], null, o => {
+            if (o && o.ok) d.atState = o.state;
+        });
+    }
+    // An Anytype page: cb({ name, markdown }), or cb({ error }) with the error's text.
+    function openAnytype(space, id, cb) {
+        d.run(["at-get"], { space: String(space), id: String(id) }, o => {
+            d.atSeen(o);
+            if (cb) cb(o && o.ok ? { name: String(o.name), markdown: String(o.markdown) } : { error: d.atText(o, true) });
+        });
+    }
+    // A new Anytype page in anytypeSpace with the note's title and text (a buffer's, else the file's); the note stays.
+    // cb("") once it is made, else cb(the error's text).
+    function sendToAnytype(title, cb) {
+        const folder = store.folder, space = store.anytypeSpace, t = String(title);
+        const done = e => {
+            if (cb) cb(e);
+        };
+        if (folder === "" || t === "" || space === "") {
+            done("Anytype error");
+            return;
+        }
+        const create = text => d.run(["at-create"], { space: space, name: t, body: text }, o => {
+            d.atSeen(o);
+            done(d.atText(o, true));
+        });
+        const b = store.buffers.find(x => x && x.title === t && d.norm(x.folder) === folder && x.ready);
+        if (b) {
+            create(b.text);
+            return;
+        }
+        d.run(["read", folder], { title: t }, o => {
+            if (o && o.ok) create(String(o.text));
+            else done("Couldn't open");
+        });
+    }
     // every buffer saves now (Dock's closeAll, which a restart runs first)
     function flushAll() {
         for (const b of store.buffers)
@@ -184,15 +234,21 @@ Item {
         d.searchSeq++;
         d.found = [];
         d.foundFor = "";
+        d.atFound = [];
+        d.atError = "";
     }
     onViewOpenChanged: {
         if (!viewOpen) return;
         d.refused = false;
         store.refresh();
+        store.checkAnytype();
     }
     // a refused change waited for this
     onUnsavedChanged: if (unsaved === 0) d.refused = false
-    Component.onCompleted: store.commitAll()
+    Component.onCompleted: {
+        store.commitAll();
+        store.checkAnytype();
+    }
 
     QtObject {
         id: d
@@ -212,6 +268,12 @@ Item {
         property bool unsettled             // settle failed, and runs again: "Couldn't save"
         property string importError         // "Couldn't open"
         property string listError
+        property var atFound: []            // the Anytype pages of the newest answer
+        property string atError             // its error row
+        // what the last Anytype answer said about the key: "ok", "no-key", "not-running", "bad-key"; "" for none yet
+        property string atState
+        property bool atBusy                // an Anytype search runs
+        property bool atAgain               // the query changed meanwhile
         property bool busy
         property var ops: []
         readonly property string helper: String(Qt.resolvedUrl("notes.py")).replace("file://", "")
@@ -296,6 +358,44 @@ Item {
                 d.found = o.notes;
                 d.foundFor = q;
             });
+        }
+
+        // the Anytype search for the query in the field
+        function atSearch() {
+            const q = store.query.trim();
+            if (q === "") return;
+            if (d.atBusy) {
+                d.atAgain = true;
+                return;
+            }
+            d.atBusy = true;
+            d.atAgain = false;
+            d.run(["at-search"], { query: q }, o => {
+                d.atBusy = false;
+                d.atSeen(o);
+                if (q === store.query.trim()) {
+                    d.atFound = o && o.ok && Array.isArray(o.results) ? o.results : [];
+                    d.atError = d.atText(o, false);
+                }
+                if (d.atAgain) d.atSearch();
+            });
+        }
+
+        // The text of an Anytype answer's error, "" for none. No key: "" for the search (no Anytype section), an
+        // error for an open or a send.
+        function atText(o, always) {
+            if (o && o.ok) return "";
+            const e = o ? o.error : "";
+            if (e === "not-running") return "Anytype isn't running";
+            if (e === "bad-key") return "Anytype key rejected";
+            if (e === "rate-limit") return "Anytype is busy, try again";
+            return e === "no-key" && !always ? "" : "Anytype error";
+        }
+
+        // what an answer says about the key
+        function atSeen(o) {
+            if (o && o.ok) d.atState = "ok";
+            else if (o && ["no-key", "not-running", "bad-key"].indexOf(o.error) >= 0) d.atState = o.error;
         }
 
         // our own changes show in the list and the search's matches at once
@@ -446,7 +546,14 @@ Item {
     }
 
     Component { id: jobComp; Job {} }
-    Timer { id: searchTimer; interval: 300; onTriggered: d.search() }
+    Timer {
+        id: searchTimer
+        interval: 300
+        onTriggered: {
+            d.search();
+            d.atSearch();
+        }
+    }
     // the next try of a settle that failed (one at a time: changes run one at a time)
     Timer {
         id: settleTimer
