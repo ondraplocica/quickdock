@@ -61,3 +61,14 @@ function shouldNotify(prevLevel, level, warned, nowMs) {
     if (level < 1 || level <= prevLevel) return false;
     return !(warned && warned.level >= level && nowMs - warned.time < QUIET_MS);
 }
+
+// The last warning a tile of this dock sent. A `.pragma library` file has one copy per dock, so the tiles of all
+// screens share it: the first one to see a new level claims the notification and the others find the claim here, even
+// when their timers fire in the same moment. fromFile (sysstats-warned.json) carries it across restarts.
+var sent = null;
+function claim(prevLevel, level, fromFile, nowMs) {
+    const last = !sent ? fromFile : (!fromFile || sent.time >= fromFile.time ? sent : fromFile);
+    if (!shouldNotify(prevLevel, level, last, nowMs)) return false;
+    sent = { level: level, time: nowMs };
+    return true;
+}

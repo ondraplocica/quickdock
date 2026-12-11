@@ -32,7 +32,7 @@ the dropdown is open (every 2 s) and once when a warning starts.
   `criticalAt` % and (swap > 80 % used or no swap). A level starts after 2 samples in a row and ends only when
   available is ≥ 3 points clear of that level's threshold for 2 samples.
 - A level already notified in the last 30 minutes isn't notified again (`$XDG_RUNTIME_DIR/quickdock/sysstats-warned.json`
-  = `{"level", "time"}`).
+  = `{"level", "time"}`). With several screens the dock still sends one notification (`claim` in `sysstats.js`).
 - History: 200 samples at 1.5 s; the tile's sparkline draws the last 30.
 - Dropdown refresh: `sysstats.py apps` every 2 s while open, up to 8 rows plus `Other`. Close needs a second click within
   3 s.
@@ -72,6 +72,8 @@ the dropdown is open (every 2 s) and once when a warning starts.
   - `nextState(state, m, lowAt, criticalAt) -> state`, with `state = { level, pending, count }` (start
     `{ level: 0, pending: 0, count: 0 }`); applies the 2-sample start and the 3-point, 2-sample end.
   - `shouldNotify(prevLevel, level, warned, nowMs) -> bool`, `warned = { level, time }` or `null`.
+  - `claim(prevLevel, level, fromFile, nowMs) -> bool` (added in Task 4): `shouldNotify` against the newer of the file's
+    record and the dock's own last claim, which the tiles of all screens share; records the claim when it says yes.
 
 - [ ] **Step 1: Write the failing tests** in `tests/js/sysstats.test.mjs`:
 

@@ -123,7 +123,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `weather` | Open-Meteo tile; hourly strip and 5-day range | `widgetConfig.weather = {city, lat, lon}` (defaults to London) |
 | `nowplaying` | MPRIS art, equalizer, progress | |
 | `nextevent` | Next calendar event with a countdown | calendar as for `clock` |
-| `sysstats` | CPU/RAM with sparkline | |
+| `sysstats` | CPU/RAM with sparkline; click for memory by app, Close and Lower | |
 | `gpu` | NVIDIA temperature + utilisation | `nvidia-smi` |
 | `network` | Live up/down speed + 60 s graph, interface, IP | |
 | `tray` | StatusNotifier tray icons | |
