@@ -83,3 +83,16 @@ test("notify on the way up, once per level in 30 minutes", () => {
     assert.equal(s.shouldNotify(0, 1, { level: 2, time: t }, t + 29 * 60e3), false);
     assert.equal(s.shouldNotify(0, 1, { level: 1, time: t }, t + 31 * 60e3), true);
 });
+test("the tiles of one dock share one claim per level", () => {
+    const d = load("widgets/sysstats/sysstats.js"), t = 1_000_000_000;
+    assert.equal(d.claim(0, 1, null, t), true);
+    assert.equal(d.claim(0, 1, null, t), false);                                // the other screen's tile
+    assert.equal(d.claim(1, 2, { level: 1, time: t }, t + 1000), true);
+    assert.equal(d.claim(1, 2, { level: 1, time: t }, t + 1000), false);        // the file is behind the dock
+    assert.equal(d.claim(0, 1, { level: 2, time: t + 1000 }, t + 1000 + 29 * 60e3), false);
+    assert.equal(d.claim(0, 1, { level: 2, time: t + 1000 }, t + 1000 + 31 * 60e3), true);
+});
+test("after a restart the file holds the claim", () => {
+    const d = load("widgets/sysstats/sysstats.js"), t = 1_000_000_000;
+    assert.equal(d.claim(0, 2, { level: 2, time: t }, t + 60e3), false);
+});
