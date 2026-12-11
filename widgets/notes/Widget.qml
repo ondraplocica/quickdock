@@ -7,7 +7,8 @@ import "../../core"
 // search, pins and the list. Each bar has its own Widget; the bars of one instance share a NotesCore (NotesHub), which
 // holds the notes, the dropdown's note and what happens on start (see there). Opening this dropdown closes another
 // bar's.
-// - Keys and tests: `quickshell ipc -p <dock> call dock toggle notes` opens the dropdown with the editor focused;
+// - Keys and tests: `quickshell ipc -p <dock> call dock toggle notes` closes the instance's open dropdown, on whichever
+//   bar, or else opens this one with the editor focused (the call reaches only the Widget loaded last);
 //   `... call dock action notes "<command>"` runs NotesCore.action(): `new <title>`, `open <title>`, `pin <title>`,
 //   `trash <title>`, `search <query>`, `popout`.
 Tile {
@@ -17,9 +18,17 @@ Tile {
     property NotesCore core: null
     property string coreId
     readonly property bool dropOpen: pop.open
-    onClicked: toggle()
+    onClicked: flip()
 
+    // the key: the open dropdown closes, on whichever bar; with none open, this one opens
     function toggle() {
+        if (!core) return;
+        const h = core.dropHost;
+        if (h && h.dropOpen) h.flip();
+        else w.flip();
+    }
+    // this bar's dropdown
+    function flip() {
         if (!core) return;
         pop.open = !pop.open;
         if (!pop.open) return;

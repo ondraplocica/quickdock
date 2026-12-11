@@ -8,9 +8,9 @@
 # file (~/.local/share/quickdock/notes.md) = "old text", starts the dock and drives it with
 # `ipc call dock action notes ...`, `toggle notes`, wtype and ydotool. The dock builds a bar per screen: with one
 # monitor the script adds a headless output (removed at the end, after the dock stopped), so there are always two
-# notes tiles on one note store. Prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the dock's
-# log (~/dock.log on the VM). The last cases stop the dock with SIGTERM and start it again. Exits 1 if anything failed.
-# Stops the dock at the end.
+# notes tiles on one note store; the last case adds one more for a while, as plugging in a screen does. Prints
+# "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the dock's log (~/dock.log on the VM). The last
+# cases stop the dock with SIGTERM and start it again. Exits 1 if anything failed. Stops the dock at the end.
 # Screenshots: the dot on the tile is found by comparing the bars (layer surfaces from `hyprctl layers`) before and
 # after; the dropdown by comparing the screen with it closed and open; the list in it is read with tesseract. The
 # title field is clicked with `hyprctl dispatch movecursor` and `sudo -n ydotool click`. Assumes monitors at scale 1.
@@ -72,13 +72,13 @@ expect() {   # expect <case> <title> <text, "\n" for line breaks> [tenths]
     if [ "$out" = ok ]; then pass "$1"; else fail "$1" "expected [$3], got [$out]"; fi
 }
 
-# bak: the copy of dock.json to put back ("none": there was none); output: the headless output this script added
-bak="" output=""
+# bak: the copy of dock.json to put back ("none": there was none); output, late: the headless outputs this script added
+bak="" output="" late=""
 cleanup() {
     r "stop
         chmod -R u+rwx \"\$N\" \"\$RO\" 2>/dev/null
         if [ '$bak' = none ]; then rm -f \"\$CFG\"; elif [ -n '$bak' ]; then mv -f '$bak' \"\$CFG\"; fi
-        if [ -n '$output' ]; then hyprctl output remove '$output' > /dev/null; fi"
+        for o in $output $late; do hyprctl output remove \$o > /dev/null; done"
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -119,13 +119,19 @@ sleep 5
 
 # --- screenshots
 # layer surfaces of the dock (the bars) as x,y,w,h, and the screenshot's origin in layout coordinates
-layers=$("$VM" run 'hyprctl layers -j' | python3 -c 'import json, sys
+getlayers() {
+    "$VM" run 'hyprctl layers -j' | python3 -c 'import json, sys
 print(" ".join("%d,%d,%d,%d" % (l["x"], l["y"], l["w"], l["h"])
-    for m in json.load(sys.stdin).values() for ls in m["levels"].values() for l in ls if l["namespace"] == "quickdock"))')
-read -r ox oy px py < <("$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys
+    for m in json.load(sys.stdin).values() for ls in m["levels"].values() for l in ls if l["namespace"] == "quickdock"))'
+}
+getorigin() {
+    "$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys
 m = json.load(sys.stdin)
 f = min(m, key=lambda x: (x["x"], x["y"]))
-print(min(x["x"] for x in m), min(x["y"] for x in m), f["x"] + 5, f["y"] + f["height"] - 5)')
+print(min(x["x"] for x in m), min(x["y"] for x in m), f["x"] + 5, f["y"] + f["height"] - 5)'
+}
+layers=$(getlayers)
+read -r ox oy px py < <(getorigin)
 # the dropdown's scale (Dock.dropScale)
 s=$(r 'python3 -c "import json, sys
 c = json.load(open(sys.argv[1]))
@@ -264,6 +270,29 @@ park
 expect "several bars: one note" Shopping "- [ ] eggs$typed"
 out=$(rq show Scratch)
 [ "$out" = "old text" ] || fail "several bars: one note" "Scratch holds [$out]"
+
+# --- `toggle notes` reaches one bar's Widget (the one loaded last). With any bar's dropdown open it closes that one and
+# opens none.
+i=0
+for rect in $layers; do
+    i=$((i + 1))
+    IFS=, read -r lx ly lw lh <<< "$rect"
+    click $((lx + lw / 2)) $((ly + lh / 2))
+    sleep 2
+    park
+    sleep 0.5
+    shot "tg${i}a"
+    r 'Q toggle notes' > /dev/null
+    sleep 1.5
+    shot "tg${i}b"
+    read -r ax _ < <(img drop bar1 "tg${i}a")
+    read -r bx by bw bh < <(img drop bar1 "tg${i}b")
+    if [ -z "${ax:-}" ]; then fail "toggle closes the open dropdown, bar $i" "the tile's click opened nothing"
+    elif [ -n "${bx:-}" ]; then fail "toggle closes the open dropdown, bar $i" "one is open at $bx,$by, ${bw}x$bh"
+    else pass "toggle closes the open dropdown, bar $i"; fi
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+done
 
 # --- rename through the title field: click it, select all, type, Enter; keys typed right after Enter land in the
 # renamed note
@@ -429,8 +458,8 @@ else fail "a note deleted outside gives way, closed" "[$out]"; fi
 
 # --- a save that couldn't be written holds rename and trash back: neither moves the note, and the pane says Couldn't
 # save. The note turns read-only right after a key (before its save), but the folder doesn't, so the file could be
-# moved: only the store holds it. Once the note can be written, the save goes in (closing the dropdown tries again at
-# once).
+# moved: only the store holds it. Once the note can be written, the save goes in by itself (5 s after the failure at
+# first), and the error goes with it while the dropdown stays open.
 n0=$(r 'ls -A "$N/.trash" | grep -c "^Scratch "')
 r 'wtype x; chmod 444 "$N/Scratch.md"' > /dev/null
 sleep 2.5
@@ -453,10 +482,15 @@ err=$(img ocr held "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
 out=$(r 'LC_ALL=C ls -A "$N" | tr "\n" "|"; ls -A "$N/.trash" | grep -c "^Scratch "')
 if [ "$out" = ".trash|Scratch.md|$n0" ] && [[ $err == *save* ]]; then pass "rename and trash wait for a held save"
 else fail "rename and trash wait for a held save" "folder|trashed: [$out], error line: [$err]"; fi
-r 'chmod 644 "$N/Scratch.md"; Q toggle notes' > /dev/null
-expect "the held save goes in" Scratch 'sqwx'
-r 'Q toggle notes' > /dev/null
-sleep 2
+r 'chmod 644 "$N/Scratch.md"' > /dev/null
+expect "the held save goes in" Scratch 'sqwx' 150
+sleep 1
+park
+sleep 0.5
+shot held2
+err=$(img ocr held2 "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
+if [[ $err == *save* ]]; then fail "the error goes once the save is in" "error line: [$err]"
+else pass "the error goes once the save is in"; fi
 
 # --- the folder option changed while the dock runs: the list and the dropdown move to the new folder
 r 'setfolder "~/.local/share/quickdock/notes-moved"' > /dev/null
@@ -496,7 +530,41 @@ else
     err=$(img ocr ro "$ex" "$ey" "$ew2" "$eh2" | tr 'A-Z' 'a-z')
     if [[ $err == *open* ]]; then pass "a failed import shows"; else fail "a failed import shows" "error line: [$err]"; fi
     r 'Q toggle notes' > /dev/null
+    sleep 1.5
+    # --- a bar made later (a screen plugged in) shows the search the other bars filter by. Last: shell.qml forgets
+    # the Widget `toggle notes` reaches when that bar goes, so no ipc call reaches the notes until the next start.
+    r 'Q action notes "search eggs"' > /dev/null
+    late=NOTES-LATE
+    "$VM" run "hyprctl output create headless $late" > /dev/null
+    sleep 5
+    layers0=$layers
+    layers=$(getlayers)
+    read -r ox oy _ _ < <(getorigin)
+    park
+    sleep 0.5
+    shot late0
+    # the Widget loaded last: the new bar's
+    r 'Q toggle notes' > /dev/null
+    sleep 3
+    park
     sleep 1
+    shot late1
+    read -r dx dy dw dh < <(img drop late0 late1)
+    if [ -z "${dh:-}" ]; then
+        fail "a later bar shows the search" "no dropdown opened"
+    else
+        read -r qx qy < <(at 12 12)
+        q=$(img ocr late1 "$qx" "$qy" "$(scaled 180)" "$(scaled 32)" | tr 'A-Z' 'a-z')
+        if [[ $q == *eggs* ]]; then pass "a later bar shows the search"; else fail "a later bar shows the search" "the field reads [$q]"; fi
+    fi
+    r 'Q toggle notes' > /dev/null
+    sleep 1
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    "$VM" run "hyprctl output remove $late" > /dev/null
+    late=""
+    layers=$layers0
+    sleep 2
     logcheck "log clean after the restart"
 fi
 exit $failed

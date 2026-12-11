@@ -48,11 +48,20 @@ EOF
 
 # r '<cmd>': runs cmd on the VM in the notes folder and prints its output. There: Q = `quickshell ipc ... call nb`;
 # W <tenths> <cmd...> waits until cmd succeeds; K <title> = the note's pending key; H <lock> <flag> holds the lock
-# until the flag file is removed; $P, $R, $SLOW, $FLAG, $RUNS, $OPEN, $SAVE.
+# until the flag file is removed; RD <i> waits until buffer i is ready. A rename as the store runs it, around
+# `Q pause <i> true <pause>` ... `Q moved ...; Q pause <i> false ""`: S <title> commits the note, MV <pause> <from> <to>
+# [true] renames it (true: makes <to> if <from> was never written), SE <pause> <from> sends on what the buffer recorded
+# meanwhile. $P, $R, $SLOW, $FLAG, $RUNS, $OPEN, $SAVE.
 pre="Q() { quickshell ipc -p \$HOME/$SCENE call nb \"\$@\" 2>&1; }
     W() { local i; for i in \$(seq \"\$1\"); do \"\${@:2}\" && return 0; sleep 0.1; done; return 1; }
     K() { printf %s \"$D/\$1\" | md5sum | cut -c1-32; }
     H() { '$B/hold' \"\$1\" \"\$2\" > /dev/null 2>&1 < /dev/null & W 50 test -e \"\$2\"; }
+    RD() { local i; for i in \$(seq 30); do [ \"\$(Q ready \$1)\" = true ] && return 0; sleep 0.1; done; return 1; }
+    NPY=~/quickdock/widgets/notes/notes.py
+    S() { python3 -I \$NPY commit \"\$P\" \"\$R\" \"\$(K \"\$1\")\" > /dev/null < /dev/null; }
+    MV() { printf '{\"from\": \"%s\", \"to\": \"%s\", \"pause\": \"%s\", \"create\": %s}\n' \"\$2\" \"\$3\" \"\$1\" \"\${4:-false}\" |
+        python3 -I \$NPY rename \"\$PWD\" \"\$P\" \"\$R\" > /dev/null; }
+    SE() { printf '{\"pause\": \"%s\"}\n' \"\$1\" | python3 -I \$NPY settle \"\$P\" \"\$R\" \"\$(K \"\$2\")\" > /dev/null; }
     P='$P'; R='$R'; SLOW='$B/slow'; FLAG='$B/flag'; RUNS='$B/runs'; OPEN=\"Couldn't open\"; SAVE=\"Couldn't save\"; cd '$D' || exit 1;"
 r() { "$VM" run "$pre $1" 2>&1; }
 check() {   # check <case> <expected> <got>
@@ -255,30 +264,46 @@ check "frozen" "ready=false text=f1 FZ.md=f0 pending=0 FZ.md=f1 ready=true FZ.md
     t() { [ "$(Q ready 1)" = true ]; }; W 30 t; a="$a ready=$(Q ready 1)"; Q edit 1 f2
     t() { [ "$(cat FZ.md)" = f2 ]; }; W 30 t; echo "$a FZ.md=$(cat FZ.md)"')"
 
-# paused (the store renames the note): edits are taken but not saved; flush() still saves. moved(): the buffer goes
-# with the renamed file, keeping its text, dirty and ready; unpaused, it saves into the new file.
-check "paused, then moved" "ready=true text=p1 more PZ.md=p1 title=QZ text=p1 more dirty=true ready=true QZ.md=p1 more PZ.md=none conflicts=0" "$(r 'printf p0 > PZ.md
-    Q open 1 PZ; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q edit 1 p1; Q pause 1 true; Q flush 1
-    t() { [ "$(cat PZ.md)" = p1 ]; }; W 30 t; Q edit 1 "p1 more"; sleep 1.5
-    a="ready=$(Q ready 1) text=$(Q text 1) PZ.md=$(cat PZ.md)"; mv PZ.md QZ.md; Q moved 1 PZ QZ false
-    a="$a title=$(Q title 1) text=$(Q text 1) dirty=$(Q dirty 1) ready=$(Q ready 1)"; Q pause 1 false
-    t() { [ "$(cat QZ.md)" = "p1 more" ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
+# paused (the store renames the note): edits are taken, and flush() writes the text to a pending file marked with the
+# pause, but nothing of the note is committed under its old title; the store commits it before the file moves
+check "paused: a flush commits nothing" "PZ.md=p0 pending=1 marked=1 PZ.md=p1" "$(r 'printf p0 > PZ.md; T=$(K pause-pz)
+    Q open 1 PZ; RD 1; Q edit 1 p1; Q pause 1 true "$T"; Q flush 1; sleep 1.5
+    a="PZ.md=$(cat PZ.md) pending=$(ls "$P" | grep -c "^$(K PZ)\..*\.json$")"
+    a="$a marked=$(grep -l "\"pause\": *\"$T\"" "$P/$(K PZ)".*.json 2>/dev/null | wc -l)"; S PZ; echo "$a PZ.md=$(cat PZ.md)"')"
+
+# Keys typed while notes.py rename runs, flushed after it moved the file (closing the dropdown, closeAll): the save goes
+# to the renamed note, also through a commit of all notes meanwhile (the store's), and the old name never comes back.
+# moved() takes the buffer along (text and ready stay), settle sends on the rest, and unpaused it saves into the new file.
+check "a flush after the file moved" "PZ.md=none QZ.md=p1 more PZ.md=none title=QZ text=p1 more ready=true QZ.md=p1 more! PZ.md=none conflicts=0" "$(r 'T=$(K pause-pz)
+    Q edit 1 "p1 more"; MV "$T" PZ QZ; Q flush 1; sleep 1.5; a="PZ.md=$(cat PZ.md 2>/dev/null || echo none)"
+    python3 -I $NPY commit "$P" "$R" > /dev/null; a="$a QZ.md=$(cat QZ.md) PZ.md=$(cat PZ.md 2>/dev/null || echo none)"
+    Q moved 1 PZ QZ false; SE "$T" PZ; Q pause 1 false ""; a="$a title=$(Q title 1) text=$(Q text 1) ready=$(Q ready 1)"
+    Q edit 1 "p1 more!"; t() { [ "$(cat QZ.md)" = "p1 more!" ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
     echo "$a QZ.md=$(cat QZ.md) PZ.md=$(cat PZ.md 2>/dev/null || echo none) conflicts=$(ls | grep -c "^[PQ]Z (conflict ")"')"
 
 # A title asked for while paused opens once the pause ends; the text typed meanwhile goes to the renamed note, and the
 # old name never comes back.
 check "title asked for while paused" "title=B1 text=a1 typed A2.md=a1 typed A1.md=none text=b" "$(r 'printf a0 > A1.md; printf b > B1.md
-    Q open 1 A1; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q pause 1 true; Q edit 1 "a1 typed"; Q open 1 B1
-    a="title=$(Q title 1) text=$(Q text 1)"; mv A1.md A2.md; Q moved 1 A1 A2 false; Q pause 1 false
+    T=$(K pause-a1); Q open 1 A1; RD 1; Q pause 1 true "$T"; Q edit 1 "a1 typed"; Q open 1 B1
+    a="title=$(Q title 1) text=$(Q text 1)"; S A1; MV "$T" A1 A2; Q moved 1 A1 A2 false; SE "$T" A1; Q pause 1 false ""
     t() { [ "$(cat A2.md)" = "a1 typed" ] && [ "$(Q text 1)" = b ]; }; W 30 t; sleep 1
     echo "$a A2.md=$(cat A2.md) A1.md=$(cat A1.md 2>/dev/null || echo none) text=$(Q text 1)"')"
 
-# A note never written, renamed: the store makes the new name as a new, empty file (notes.py new) and moves the buffer
-# with `created`. Keys typed during the rename go into it without a conflict copy of the empty file.
-check "never written, moved to a new file" "NN2.md=typed conflicts=0 NN1.md=none" "$(r 'Q open 1 NN1; t() { [ "$(Q ready 1)" = true ]; }; W 30 t
-    Q pause 1 true; Q edit 1 typed; printf "{\"title\": \"NN2\"}\n" | python3 -I ~/quickdock/widgets/notes/notes.py new "$PWD" > /dev/null
-    Q moved 1 NN1 NN2 true; Q pause 1 false; t() { [ "$(cat NN2.md)" = typed ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
+# A note never written, renamed: notes.py rename makes the new name as a new, empty file and moved() gets `created`.
+# Keys typed during the rename, flushed before and after the file was made, go into it without a conflict copy of the
+# empty file.
+check "never written, moved to a new file" "NN2.md=typed more conflicts=0 NN1.md=none" "$(r 'T=$(K pause-nn); Q open 1 NN1; RD 1
+    Q pause 1 true "$T"; S NN1; Q edit 1 typed; Q flush 1; MV "$T" NN1 NN2 true; Q edit 1 "typed more"; Q flush 1
+    Q moved 1 NN1 NN2 true; SE "$T" NN1; Q pause 1 false ""
+    t() { [ "$(cat NN2.md)" = "typed more" ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
     echo "NN2.md=$(cat NN2.md) conflicts=$(ls | grep -c "^NN2 (conflict ") NN1.md=$(cat NN1.md 2>/dev/null || echo none)"')"
+
+# Destroyed while paused, after the file moved (the last bar goes away during a rename): the commit launched on
+# destruction sends the text to the renamed note, and the old name never comes back.
+check "destroyed while paused" "DB.md=d1 more DA.md=none conflicts=0" "$(r 'T=$(K pause-da); printf d0 > DA.md
+    Q drop 0; Q make 0 DA; RD 0; Q edit 0 d1; Q pause 0 true "$T"; Q flush 0; S DA; Q edit 0 "d1 more"; MV "$T" DA DB
+    Q drop 0; t() { [ "$(cat DB.md 2>/dev/null)" = "d1 more" ]; }; W 50 t
+    echo "DB.md=$(cat DB.md) DA.md=$(cat DA.md 2>/dev/null || echo none) conflicts=$(ls | grep -c "^D[AB] (conflict ")"')"
 
 # existed: the note was on disk while open; lost: it was, and a read found it missing (deleted or renamed elsewhere).
 # A save brings it back. A note never written is neither.
@@ -289,8 +314,15 @@ check "existed and lost" "existed=true lost=false lost=true LT.md=back lost=fals
     a="$a LT.md=$(cat LT.md) lost=$(Q lost 1)"; Q open 1 NEVER; t() { [ "$(Q ready 1)" = true ]; }; W 30 t
     echo "$a existed=$(Q existed 1) lost=$(Q lost 1)"')"
 
+# SIGTERM while paused, after the file moved and a flush (closeAll) recorded the keys typed meanwhile: the next start's
+# commit of all notes (the store's) writes them into the renamed note, and the old name never comes back
+r 'T=$(K pause-sa); printf s0 > SA.md; Q open 1 SA; RD 1; Q edit 1 s1; Q pause 1 true "$T"; Q flush 1; S SA
+    Q edit 1 "s1 typed"; MV "$T" SA SB; Q flush 1; sleep 0.5' > /dev/null
 kill_scene
 sleep 1
+check "SIGTERM while paused" "SB.md=s1 typed SA.md=none conflicts=0" "$(r 'python3 -I $NPY commit "$P" "$R" > /dev/null
+    echo "SB.md=$(cat SB.md) SA.md=$(cat SA.md 2>/dev/null || echo none) conflicts=$(ls | grep -c "^S[AB] (conflict ")"')"
+
 # allowed: FileView's own warning for a write into the read-only pending folder
 errs=$("$VM" run "grep -E 'WARN|ERROR|ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+' ~/$LOG |
     grep -vE 'Write of \"?$P/[0-9a-f]{32}\.[0-9]{13}-[0-9]{6}\.json\"? failed: Unknown error when opening file'" 2>&1)

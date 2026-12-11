@@ -3,7 +3,8 @@
   notes.py list <folder>                    -> {"ok", "notes": [note...]}   (creates the folder, mode 0700, if missing)
   notes.py search <folder>     stdin {"query"}       -> {"ok", "notes": [note...]}   title or text contains it, any case
   notes.py new <folder>        stdin {"title"}       -> {"ok", "title"}   an empty note; the title is made safe and unique
-  notes.py rename <folder>     stdin {"from", "to"}  -> {"ok", "title"}
+  notes.py rename <folder> [<pendingdir> [<pendingdir2>]]   stdin {"from", "to", "pause"?, "create"?}
+                                                     -> {"ok", "title", "created": bool}   see "A rename" below
   notes.py trash <folder>      stdin {"title"}       -> {"ok"}   moves it to <folder>/.trash/<title> YYYY-MM-DD HHMMSS.md
   notes.py import <folder> <oldfile>                 -> {"ok", "imported": bool}   the old single notes file -> Scratch.md,
                                                         only while the folder has no notes and no .trash, and the old
@@ -21,6 +22,7 @@
   notes.py commit-stdin <pendingdir> [<pendingdir2>] <key>   stdin {"folder", "title", "text", "base", "seq"}
                                                      -> as commit for one key, with one more save from stdin: a text
                                                         NoteBuffer couldn't write to a pending file
+  notes.py settle <pendingdir> [<pendingdir2>] <key>   stdin {"pause"}   -> {"ok"}   see "A rename" below
 NoteBuffer saves an open note by writing <pendingdir>/<key>.<seq>.json = {"folder", "title", "text", "base"} first;
 commit then writes them oldest seq first, holding <key>.lock in each folder; a folder that can't take the lock and
 holds none of the note's saves is skipped, and with no lock at all nothing is written ("io"). A lock file stays, and
@@ -29,14 +31,28 @@ the first couldn't be written; a folder that doesn't exist and can't be made hol
 by its seq among the pending ones; if a newer save was written before, it is kept as a conflict copy instead (unless
 the note holds its text, or it is that newest save itself).
 key = md5 hex of folder + "/" + title, seq = <13-digit ms>-<6-digit counter>, base = hash of the version the buffer
-last read or saved (null: none). For each save: a target that isn't a regular file -> "not-a-note", a note without
-write permission -> "read-only", and a missing folder while base isn't null (a volume that isn't mounted?) ->
-"missing": the pending file is kept and the key stops there; the text already on disk -> nothing to write; a disk
-version other than base -> conflict copy of it first; then the temp file .<key>.<random>.tmp in the folder (the
-conflict copy's too; removing any a killed run left), fsync and os.replace. If the note changed after the check, the
-save starts again from the check instead. Only then the pending file goes. A failed write -> "io", the pending file
-kept. A pending file that doesn't parse or doesn't match its key is renamed to *.bad and skipped. Pending folders are
-made with mode 0700, or set to it.
+last read or saved (null: none); a save may also have "pause" (see "A rename"). For each save: a target that isn't a
+regular file -> "not-a-note", a note without write permission -> "read-only", and a missing folder while base isn't null
+(a volume that isn't mounted?) -> "missing": the pending file is kept and the key stops there; the text already on
+disk -> nothing to write; a disk version other than base -> conflict copy of it first; then the temp file
+.<key>.<random>.tmp in the folder (the conflict copy's too; removing any a killed run left), fsync and os.replace. If
+the note changed after the check, the save starts again from the check instead. Only then the pending file goes. A
+failed write -> "io", the pending file kept. A pending file that doesn't parse or doesn't match its key is renamed to
+*.bad and skipped. Pending folders are made with mode 0700, or set to it.
+A rename while a NoteBuffer holds the note: the store pauses the buffer with a pause id (md5 hex), commits the note,
+then runs rename with the pending folders and that id. A flush of the paused buffer (closing the dropdown, closeAll,
+destruction) still writes what was typed to a pending file under the old title, marked {"pause": id}, but never
+commits it; such a file may come after the note's file moved, since the dock writes pending files without the lock.
+So rename, holding the old key's lock, first records where the note goes in <pendingdir>/<old key>.moved = {"pause",
+"folder", "from", "to", "created"}, and only then moves the file (or, with "create" and no file under the old title, as
+for Scratch before anything was typed, makes the new title as an empty note: "created"). Every commit of the old key,
+holding its lock, first sends that pause's saves on to the new title (same seq and base; a null base becomes the empty
+note's hash when "created"), unless a file has the old title again, and then commits the new key too. A commit of all
+keys does keys with a record first, so a save sent on is written before newer saves of the new title. Once the buffer
+has moved along, the store runs settle, which sends them on the same way and removes the record. So a save recorded
+under the old title never brings the old file back, also after a SIGTERM in between: the next start's commit sends it
+on. A record left by a SIGTERM stays, harmless: no later save carries its pause. If the move fails, the record is
+removed.
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
 Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
@@ -201,13 +217,21 @@ def _open_note(path):
         raise
 
 
-def _stdin(*keys):
-    """The string fields `keys` of the one JSON line on stdin."""
+def _json():
+    """The one JSON line on stdin, an object."""
     try:
         j = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     except Exception:                  # also RecursionError from deeply nested input
         fail("bad-input")
-    if not isinstance(j, dict) or any(not isinstance(j.get(k), str) for k in keys):
+    if not isinstance(j, dict):
+        fail("bad-input")
+    return j
+
+
+def _stdin(*keys):
+    """The string fields `keys` of the one JSON line on stdin."""
+    j = _json()
+    if any(not isinstance(j.get(k), str) for k in keys):
         fail("bad-input")
     return [j[k] for k in keys]
 
@@ -380,15 +404,50 @@ def cmd_new(folder):
     out({"ok": True, "title": title})
 
 
-def cmd_rename(folder):
-    old, new = _stdin("from", "to")
-    src = _note(folder, old)
-    if new == old:
-        out({"ok": True, "title": old})
-    title = unique_title(folder, new, own=old)
-    if title != old:
-        os.rename(src, os.path.join(folder, title + ".md"))
-    out({"ok": True, "title": title})
+def cmd_rename(folder, pdirs):
+    j = _json()
+    old, new, pause, create = j.get("from"), j.get("to"), j.get("pause"), j.get("create", False)
+    if not isinstance(new, str) or not (pause is None or isinstance(pause, str) and KEY.fullmatch(pause)) \
+            or not isinstance(create, bool):
+        fail("bad-input")
+    src = _name(folder, old)
+    key = _md5((folder + "/" + old).encode("utf-8"))
+    locks = []
+    try:
+        # a commit of the note that holds the lock writes before the file moves; one that comes later sends on
+        held = _lock(_pdirs(pdirs), key, locks) if pdirs else []
+        try:
+            there = stat.S_ISREG(os.lstat(src).st_mode)
+        except FileNotFoundError:
+            there = False
+        if not there and not create:
+            fail("missing")
+        if there and new == old:
+            out({"ok": True, "title": old, "created": False})
+        title = unique_title(folder, new, own=old if there else None)
+        if there and title == old:
+            out({"ok": True, "title": old, "created": False})
+        record = None
+        if held and pause is not None:
+            record = os.path.join(held[0], key + ".moved")
+            _copy_new(record, io.BytesIO(json.dumps({"pause": pause, "folder": folder, "from": old, "to": title,
+                                                     "created": not there}).encode("utf-8")), prefix="." + key + ".")
+        try:
+            if there:
+                os.rename(src, os.path.join(folder, title + ".md"))
+            else:
+                os.close(os.open(os.path.join(folder, title + ".md"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except BaseException:
+            if record:
+                try:
+                    os.unlink(record)
+                except OSError:
+                    pass
+            raise
+    finally:
+        for lock in locks:
+            os.close(lock)
+    out({"ok": True, "title": title, "created": not there})
 
 
 def cmd_trash(folder):
@@ -461,14 +520,19 @@ def _save(j):
 
 
 def _pending(path, key):
-    """The save in a pending file, as _save gives it; None if it doesn't parse or doesn't match key."""
+    """(save, pause) of a pending file: the save as _save gives it, and the pause it was recorded in (None: none); None
+    if it doesn't parse or doesn't match key."""
     with open(path, "rb") as f:
         raw = f.read()
     try:
-        save = _save(json.loads(raw.decode("utf-8")))
+        j = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         return None
-    return save if save and save[0] == key else None
+    save = _save(j)
+    if not save or save[0] != key:
+        return None
+    pause = j.get("pause")
+    return (save, pause) if pause is None or isinstance(pause, str) and KEY.fullmatch(pause) else None
 
 
 def _sweep(folder, key):
@@ -545,19 +609,70 @@ def _keys(pdir, key=None):
 
 
 def _saves(pdirs, key, aside=True):
-    """[(seq, folder index, path, save)] of one note's pending saves in all folders, oldest first; a file that doesn't
-    hold one is renamed to *.bad (`aside`) or skipped."""
+    """[(seq, folder index, path, save, pause)] of one note's pending saves in all folders, oldest first; a file that
+    doesn't hold one is renamed to *.bad (`aside`) or skipped."""
     found = []
     for i, pdir in enumerate(pdirs):
         found += [(seq, i, os.path.join(pdir, name)) for seq, name in _keys(pdir, key)]
     saves = []
     for seq, i, p in sorted(found):
-        save = _pending(p, key)
-        if save is not None:
-            saves.append((seq, i, p, save))
+        sp = _pending(p, key)
+        if sp is not None:
+            saves.append((seq, i, p) + sp)
         elif aside:
             os.replace(p, p + ".bad")
     return saves
+
+
+def _records(pdirs, key):
+    """[(path, record)] of the renames recorded for a note (see "A rename"); a record that doesn't parse or doesn't
+    match key is renamed to *.bad."""
+    found = []
+    for pdir in pdirs:
+        p = os.path.join(pdir, key + ".moved")
+        try:
+            with open(p, "rb") as f:
+                j = json.loads(f.read().decode("utf-8"))
+        except FileNotFoundError:
+            continue
+        except (ValueError, RecursionError):
+            j = None
+        ok = isinstance(j, dict) and isinstance(j.get("pause"), str) and KEY.fullmatch(j["pause"]) \
+            and isinstance(j.get("folder"), str) and os.path.isabs(j["folder"]) and "\0" not in j["folder"] \
+            and _title_ok(j.get("from")) and _title_ok(j.get("to")) and isinstance(j.get("created"), bool)
+        try:
+            ok = ok and _md5((j["folder"] + "/" + j["from"]).encode("utf-8")) == key
+        except UnicodeEncodeError:
+            ok = False
+        if ok:
+            found.append((p, j))
+        else:
+            os.replace(p, p + ".bad")
+    return found
+
+
+def _forward(pdirs, key, dests):
+    """Sends the note's saves that a recorded rename paused on to the new title, while no file has the old title again:
+    each becomes a pending file of the new key with the same seq, then the old one goes. Adds the new keys to `dests`.
+    Called holding key's lock."""
+    recs = {r["pause"]: r for _, r in _records(pdirs, key)}
+    if not recs:
+        return
+    for seq, i, p, save, pause in _saves(pdirs, key):
+        r = recs.get(pause)
+        if r is None or os.path.lexists(os.path.join(r["folder"], r["from"] + ".md")):
+            continue
+        with open(p, "rb") as f:
+            j = json.loads(f.read().decode("utf-8"))
+        j["title"] = r["to"]
+        if j.get("base") is None and r["created"]:
+            j["base"] = _md5(b"")
+        del j["pause"]
+        dest = _md5((r["folder"] + "/" + r["to"]).encode("utf-8"))
+        _copy_new(os.path.join(pdirs[i], "%s.%s.json" % (dest, seq)), io.BytesIO(json.dumps(j).encode("utf-8")),
+                  prefix="." + dest + ".")
+        os.unlink(p)
+        dests.add(dest)
 
 
 def _newest(pdirs, key):
@@ -569,30 +684,41 @@ def _newest(pdirs, key):
         return None
 
 
-def _commit_key(pdirs, key, sent=None):
+def _lock(pdirs, key, locks):
+    """Takes <key>.lock in each pending folder, always in the same order (two runs can't deadlock), adding the open
+    files to `locks`; returns the folders locked. A folder that can't take the lock and holds none of the note's saves
+    is skipped (read-only: no run can lock it, nor leave a save of the note in it); with no lock at all, OSError."""
+    held = []
+    for pdir in pdirs:
+        try:
+            locks.append(os.open(os.path.join(pdir, key + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600))
+        except OSError:
+            if _keys(pdir, key):
+                raise
+            continue
+        held.append(pdir)
+        fcntl.flock(locks[-1], fcntl.LOCK_EX)
+    if not held:
+        raise OSError(errno.EACCES, "no folder takes the lock", key)
+    return held
+
+
+def _commit_key(pdirs, key, sent=None, dests=None):
     """Commits the pending saves of one note in all folders, and `sent` = (seq, save) from stdin, oldest first, holding
-    <key>.lock in each folder; returns the output object."""
+    <key>.lock in each folder; returns the output object. Saves a recorded rename paused go on to the new title first;
+    their keys are added to `dests`."""
     locks = []
     try:
         if sent is None and not any(_keys(pdir, key) for pdir in pdirs):
             return {"ok": True, "hash": None, "conflict": None}
-        for pdir in pdirs:                                   # always in the same order: two runs can't deadlock
-            try:
-                locks.append(os.open(os.path.join(pdir, key + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW,
-                                     0o600))
-            except OSError:
-                if _keys(pdir, key):
-                    raise
-                continue               # read-only: no run can lock it, nor leave a save of this note in it
-            fcntl.flock(locks[-1], fcntl.LOCK_EX)
-        if not locks:
-            raise OSError(errno.EACCES, "no folder takes the lock", key)
+        _lock(pdirs, key, locks)
+        _forward(pdirs, key, set() if dests is None else dests)
         last = _last(locks)
         saves = _saves(pdirs, key)                           # listed again: a run this one waited for took some
         if sent is not None:
-            saves = sorted(saves + [(sent[0], len(pdirs), None, sent[1])], key=lambda s: s[:2])
+            saves = sorted(saves + [(sent[0], len(pdirs), None, sent[1], None)], key=lambda s: s[:2])
         done, conflict = None, None
-        for seq, _, p, save in saves:
+        for seq, _, p, save, _ in saves:
             if p is None and seq <= last:                    # from stdin, and a newer save is in already
                 conflict = (_keep(*save) if seq < last else None) or conflict
             else:
@@ -632,15 +758,47 @@ def _private(pdir):
     return st.st_dev, st.st_ino
 
 
-def cmd_commit(pdirs, key, sent=None):
+def _pdirs(pdirs):
+    """The pending folders that are there or could be made (see _private)."""
     ids = [_private(pdir) for pdir in pdirs]
     if len(set(ids) - {None}) < len(ids) - ids.count(None):      # one folder twice: its lock would block itself
         fail("bad-input")
-    pdirs = [pdir for pdir, i in zip(pdirs, ids) if i is not None]
+    return [pdir for pdir, i in zip(pdirs, ids) if i is not None]
+
+
+def cmd_commit(pdirs, key, sent=None):
+    pdirs = _pdirs(pdirs)
     if key is not None:
-        out(_commit_key(pdirs, key, sent))
-    keys = sorted({PENDING.fullmatch(n)[1] for pdir in pdirs for _, n in _keys(pdir)})
-    out({"ok": True, "failed": sum(not _commit_key(pdirs, k)["ok"] for k in keys)})
+        dests = set()
+        r = _commit_key(pdirs, key, sent, dests)
+        for k in sorted(dests - {key}):
+            _commit_key(pdirs, k)
+        out(r)
+
+    def keys():
+        return sorted({PENDING.fullmatch(n)[1] for pdir in pdirs for _, n in _keys(pdir)})
+    # keys with a recorded rename first: what they send on goes in before newer saves of the new title
+    first = [k for k in keys() if any(os.path.lexists(os.path.join(pdir, k + ".moved")) for pdir in pdirs)]
+    failed = sum(not _commit_key(pdirs, k)["ok"] for k in first)
+    out({"ok": True, "failed": failed + sum(not _commit_key(pdirs, k)["ok"] for k in keys() if k not in first)})
+
+
+def cmd_settle(pdirs, key):
+    [pause] = _stdin("pause")
+    if not KEY.fullmatch(pause):
+        fail("bad-input")
+    pdirs = _pdirs(pdirs)
+    locks = []
+    try:
+        _lock(pdirs, key, locks)
+        _forward(pdirs, key, set())
+        for p, r in _records(pdirs, key):
+            if r["pause"] == pause:
+                os.unlink(p)
+    finally:
+        for lock in locks:
+            os.close(lock)
+    out({"ok": True})
 
 
 def _sent(key):
@@ -656,20 +814,23 @@ def _sent(key):
     return seq, save
 
 
-COMMANDS = {"list": cmd_list, "search": cmd_search, "new": cmd_new, "rename": cmd_rename, "trash": cmd_trash,
-            "conflict": cmd_conflict}
+COMMANDS = {"list": cmd_list, "search": cmd_search, "new": cmd_new, "trash": cmd_trash, "conflict": cmd_conflict}
 
 
 def main(a):
     try:
         if len(a) == 3 and a[0] == "import":
             cmd_import(_folder(a[1]), a[2])
-        elif len(a) >= 2 and a[0] in ("commit", "commit-stdin"):
+        elif len(a) >= 2 and a[0] in ("commit", "commit-stdin", "settle"):
             dirs, key = (a[1:-1], a[-1]) if KEY.fullmatch(a[-1]) else (a[1:], None)
-            if not 1 <= len(dirs) <= 2 or (a[0] == "commit-stdin" and key is None):
+            if not 1 <= len(dirs) <= 2 or (a[0] != "commit" and key is None):
                 fail("bad-input")
             dirs = [_abspath(d) for d in dirs]
+            if a[0] == "settle":
+                cmd_settle(dirs, key)
             cmd_commit(dirs, key, _sent(key) if a[0] == "commit-stdin" else None)
+        elif 2 <= len(a) <= 4 and a[0] == "rename":
+            cmd_rename(_folder(a[1]), [_abspath(d) for d in a[2:]])
         elif len(a) == 2 and a[0] == "read":       # a read never creates the folder
             cmd_read(_abspath(a[1]))
         elif len(a) == 2 and a[0] in COMMANDS:

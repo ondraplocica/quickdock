@@ -3,10 +3,11 @@ import Quickshell
 import "../../core"
 import "notes.js" as N
 
-// What the bars of one notes instance share. The dock builds a bar per screen, hidden ones too, each with its own
-// Widget; NotesHub gives them one NotesCore per instanceId. It holds the store, the dropdown's NoteBuffer, the start,
-// the saves on Dock's closeAll and the cursor of each note, and knows which bar's dropdown is the one in use
-// (dropHost): opening one closes the others, so the buffer never has two editors.
+// What the bars of one notes instance share. The dock shows a bar on each screen (every screen while the `monitor`
+// option is empty, else that one), and each shown bar builds its own Widget; NotesHub gives them one NotesCore per
+// instanceId. It holds the store, the dropdown's NoteBuffer, the start, the saves on Dock's closeAll and the cursor of
+// each note, and knows which bar's dropdown is the one in use (dropHost): opening one closes the others, so the buffer
+// never has two editors.
 // - Start: once a Widget passes its config, the old single notes file (option `file`, else
 //   ~/.local/share/quickdock/notes.md) becomes Scratch while the folder has no notes, then the dropdown opens the
 //   newest note. With no notes at all it opens "Scratch", which is written once something is typed, so a quick note
