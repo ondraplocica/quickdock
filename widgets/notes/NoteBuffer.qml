@@ -94,14 +94,14 @@ Item {
         const on = t && d.path !== "" && d.loaded && d.folder === f && d.title === from;
         if (on && t.path !== d.path) {
             // what the buffer holds for the note goes to the new title, and is committed there once the pause ends
-            const e = d.saves[d.key];
+            const e = d.saves.get(d.key);
             if (e) {
-                delete d.saves[d.key];
+                d.saves.delete(d.key);
                 e.key = t.key;
                 e.title = t.title;
                 if (created && e.base === null) e.base = Qt.md5("");
                 e.again = !e.big;
-                d.saves[t.key] = e;
+                d.saves.set(t.key, e);
             }
             // reads of the old name are dropped; one of the new name follows
             d.gen++;
@@ -117,7 +117,7 @@ Item {
         } else if (on && created) {
             // the empty note was made under the same title (a new title that cleans to it): the next save builds on it
             if (d.base === null) d.base = Qt.md5("");
-            const e = d.saves[d.key];
+            const e = d.saves.get(d.key);
             if (e && e.base === null) e.base = Qt.md5("");
         }
         // open() finds the buffer on the note already, unless it wasn't read yet
@@ -150,13 +150,12 @@ Item {
     // to a pending file, in runtimeDir if the pending folder won't take it.
     Component.onDestruction: {
         if (d.path !== "" && d.dirty) d.take();
-        for (const key of Object.keys(d.saves)) {
-            const e = d.saves[key];
+        for (const e of d.saves.values()) {
             if (e.held && !d.stash(e, buf.pendingDir) && !(buf.runtimeDir !== "" && d.stash(e, buf.runtimeDir)))
                 console.warn("NoteBuffer: nowhere to save", e.folder + "/" + e.title + ".md");
         }
         if (typeof buf.launch !== "function") return;
-        for (const key of Object.keys(d.saves))
+        for (const key of d.saves.keys())
             buf.launch(["python3", "-I", d.helper].concat(d.commitArgs("commit", key)));
     }
 
@@ -182,15 +181,18 @@ Item {
         property bool wantRead
         property int readDelay              // the wait before reading again a note that is a link or missing
         property var opened: null           // the newest pending text, when the commit on open failed
+        // A Map and a Set, not objects: Qt 6.10's JS engine crashes (insertMember) on an object that has had keys added
+        // and deleted about 130 times, taking turns among 14 or more keys (13 never crashed), as a buffer used for
+        // that many notes did within a session.
         // key -> entry for each note this buffer saved whose newest text isn't known to be in the note:
         //   text, base, seq: that text (null: only pending files from before), what it builds on, and when it came
         //   serial: bumped whenever the text changes or goes into a pending file; a commit run that started before
         //     doesn't settle it
         //   held: the text is only in memory; sending: a commit-stdin run for it is on its way; big: over 2 MB
         //   failed: the last helper run for it failed; delay, next: when to try again (backing off); again: wants a run
-        property var saves: ({})
+        property var saves: new Map()
         property int unsaved                // saves held or failed
-        property var busy: ({})             // key -> true while a helper run for that note goes on
+        property var busy: new Set()        // the keys of the notes a helper run goes on for
         property int serial
         property real ms
         property int n: Math.floor(Math.random() * 900000)
@@ -278,7 +280,7 @@ Item {
                 return;
             }
             // whatever is pending for it goes in first, then a held text, then the read
-            const e = d.saves[d.key];
+            const e = d.saves.get(d.key);
             if (e && (e.held || e.failed)) e.again = true;
             d.wantOpen = true;
             d.step(d.key);
@@ -286,8 +288,11 @@ Item {
 
         // The open note's text into its entry, held in memory until put() writes it. Returns the entry.
         function take() {
-            let e = d.saves[d.key];
-            if (!e) e = d.saves[d.key] = d.entry(d.key, d.folder, d.title);
+            let e = d.saves.get(d.key);
+            if (!e) {
+                e = d.entry(d.key, d.folder, d.title);
+                d.saves.set(d.key, e);
+            }
             if (e.text !== d.text) {
                 // a held text never reached the note, so the next one builds on what it built on
                 e.text = d.text;
@@ -325,8 +330,8 @@ Item {
 
         function count() {
             let n = 0;
-            for (const key in d.saves)
-                if (d.saves[key].held || d.saves[key].failed) n++;
+            for (const e of d.saves.values())
+                if (e.held || e.failed) n++;
             d.unsaved = n;
         }
 
@@ -358,8 +363,9 @@ Item {
         // (`now`: at once; the open note while frozen or paused only then); `skip`: just recorded
         function retry(skip, now) {
             const t = Date.now();
-            for (const key of Object.keys(d.saves)) {
-                const e = d.saves[key];
+            for (const key of Array.from(d.saves.keys())) {
+                const e = d.saves.get(key);
+                if (!e) continue;
                 const waits = (buf.frozen || buf.paused) && key === d.key;
                 if (key !== skip && (e.held || e.failed) && (now || (t >= e.next && !waits))) {
                     if (e.held) d.put(e);
@@ -389,10 +395,10 @@ Item {
         // starts the next helper run for a note unless one is running: the commit on open, a save, then a read. While
         // paused, nothing of the open note is committed: under its old title it could bring back a file that moved.
         function step(key) {
-            if (d.busy[key]) return;
+            if (d.busy.has(key)) return;
             const open = key === d.key && d.path !== "";
             const held = open && buf.paused;
-            const e = d.saves[key];
+            const e = d.saves.get(key);
             if (open && d.wantOpen && !held) {
                 d.wantOpen = false;
                 const gen = d.gen;
@@ -408,12 +414,12 @@ Item {
             } else if (open && d.wantRead) {
                 d.wantRead = false;
                 const gen = d.gen;
-                d.busy[key] = true;
+                d.busy.add(key);
                 // the watcher may be on the target of a link that was in the note's place
                 watcher.path = "";
                 watcher.path = d.path;
                 d.run(["read", d.folder], { title: d.title }, o => {
-                    delete d.busy[key];
+                    d.busy.delete(key);
                     if (gen === d.gen) d.fromDisk(o);
                     d.step(key);
                 });
@@ -422,17 +428,20 @@ Item {
 
         // `notes.py commit` for one note, then then(o). A save is settled once a run that started after it succeeds.
         function commit(key, then) {
-            const e = d.saves[key], serial = e ? e.serial : 0;
+            const e = d.saves.get(key), serial = e ? e.serial : 0;
             const folder = e ? e.folder : d.folder, title = e ? e.title : d.title;
-            d.busy[key] = true;
+            d.busy.add(key);
             d.run(d.commitArgs("commit", key), null, o => {
-                delete d.busy[key];
-                let c = d.saves[key];
+                d.busy.delete(key);
+                let c = d.saves.get(key);
                 if (!o || !o.ok) {
-                    if (!c) c = d.saves[key] = d.entry(key, folder, title);
+                    if (!c) {
+                        c = d.entry(key, folder, title);
+                        d.saves.set(key, c);
+                    }
                     d.failed(c, o);
                 } else if (c && !c.held && c.serial === serial) {
-                    delete d.saves[key];
+                    d.saves.delete(key);
                     d.landed(key, c.text);
                 } else if (c) {
                     d.succeeded(c);
@@ -447,14 +456,14 @@ Item {
         function send(e) {
             const key = e.key, serial = e.serial, text = e.text;
             e.sending = true;
-            d.busy[key] = true;
+            d.busy.add(key);
             const save = { folder: e.folder, title: e.title, text: text, base: e.base, seq: e.seq };
             d.run(d.commitArgs("commit-stdin", key), save, o => {
-                delete d.busy[key];
-                const c = d.saves[key];
+                d.busy.delete(key);
+                const c = d.saves.get(key);
                 if (c) c.sending = false;
                 if (o && o.ok && c && c.held && c.serial === serial) {
-                    delete d.saves[key];
+                    d.saves.delete(key);
                     d.landed(key, text);
                 } else if (o && o.ok && c) {
                     // a newer text came meanwhile, held: it builds on this one, which is in the note now
@@ -516,7 +525,7 @@ Item {
             }
             if (first) {
                 // a text of ours that isn't in the note comes first: held, or pending after a failed commit
-                const e = d.saves[d.key];
+                const e = d.saves.get(d.key);
                 const mine = e && e.held ? e.text : d.opened !== null ? d.opened : e ? e.text : null;
                 if (mine !== null) {
                     if (e && !e.held) e.text = mine;
