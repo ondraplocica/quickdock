@@ -298,6 +298,16 @@ check "never written, moved to a new file" "NN2.md=typed more conflicts=0 NN1.md
     t() { [ "$(cat NN2.md)" = "typed more" ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
     echo "NN2.md=$(cat NN2.md) conflicts=$(ls | grep -c "^NN2 (conflict ") NN1.md=$(cat NN1.md 2>/dev/null || echo none)"')"
 
+# The same with a new name that cleans to the old one (".NS"): rename makes the empty file under the same title, with
+# no record, and moved() gets `created` for the note the buffer is on, so the next save builds on the empty file. The
+# notes folder is read-only for that save, so its pending file stays to show the base.
+check "never written, made under the same title" "records=0 base=$(printf '' | md5sum | cut -c1-32) NS.md=typed conflicts=0" "$(r 'T=$(K pause-ns); Q open 1 NS; RD 1
+    Q pause 1 true "$T"; S NS; Q edit 1 typed; MV "$T" NS .NS true; a="records=$(ls "$P" "$R" | grep -c "\.moved$")"
+    Q moved 1 NS NS true; chmod 500 .; Q pause 1 false ""; t() { [ "$(Q error 1)" = "$SAVE" ]; }; W 30 t
+    a="$a base=$(python3 -c "import json, sys; print(json.load(open(sys.argv[1]))[\"base\"])" "$P/$(K NS)".*.json)"
+    chmod 700 .; Q flush 1; t() { [ "$(cat NS.md)" = typed ] && [ "$(Q dirty 1)" = false ]; }; W 30 t
+    echo "$a NS.md=$(cat NS.md) conflicts=$(ls | grep -c "^NS (conflict ")"')"
+
 # Destroyed while paused, after the file moved (the last bar goes away during a rename): the commit launched on
 # destruction sends the text to the renamed note, and the old name never comes back.
 check "destroyed while paused" "DB.md=d1 more DA.md=none conflicts=0" "$(r 'T=$(K pause-da); printf d0 > DA.md
