@@ -4,7 +4,8 @@
 # Starts tests/vm/notes-buffer on the VM (buffers 0 and 1 on T.md in a new, empty notes folder), drives it over ipc and
 # from the shell, and prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the scene's log
 # (~/notes-buffer.log on the VM). Exits 1 if anything failed. Only the scene's own quickshell is started and stopped.
-# The scene runs with a python3 stub first in PATH that sleeps 3 s while the flag file $SLOW exists. Cases that make the
+# The scene runs with a python3 stub first in PATH that logs every helper run to $RUNS, sleeps 3 s before a run while
+# the flag file $SLOW exists, and 3 s before handing over its output while $SLOW.after exists. Cases that make the
 # pending folder read-only leave FileView warnings in the log; the log check allows those.
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
@@ -29,7 +30,9 @@ trap 'kill_scene; "$VM" run "chmod -R u+rwx \"$B\"; rm -rf \"$B\""' EXIT
 py=$("$VM" run 'command -v python3')
 "$VM" run "mkdir -p '$D' '$B/bin' && cat > '$B/bin/python3' && chmod +x '$B/bin/python3'" <<EOF
 #!/bin/sh
+echo "\$*" >> "\$NB_RUNS"
 [ -e "\$NB_SLOW" ] && sleep 3
+if [ -e "\$NB_SLOW.after" ]; then o=\$($py "\$@"); s=\$?; sleep 3; printf '%s\n' "\$o"; exit \$s; fi
 exec $py "\$@"
 EOF
 "$VM" run "cat > '$B/hold' && chmod +x '$B/hold'" <<EOF
@@ -45,19 +48,19 @@ EOF
 
 # r '<cmd>': runs cmd on the VM in the notes folder and prints its output. There: Q = `quickshell ipc ... call nb`;
 # W <tenths> <cmd...> waits until cmd succeeds; K <title> = the note's pending key; H <lock> <flag> holds the lock
-# until the flag file is removed; $P, $R, $SLOW, $FLAG, $OPEN, $SAVE.
+# until the flag file is removed; $P, $R, $SLOW, $FLAG, $RUNS, $OPEN, $SAVE.
 pre="Q() { quickshell ipc -p \$HOME/$SCENE call nb \"\$@\" 2>&1; }
     W() { local i; for i in \$(seq \"\$1\"); do \"\${@:2}\" && return 0; sleep 0.1; done; return 1; }
     K() { printf %s \"$D/\$1\" | md5sum | cut -c1-32; }
     H() { '$B/hold' \"\$1\" \"\$2\" > /dev/null 2>&1 < /dev/null & W 50 test -e \"\$2\"; }
-    P='$P'; R='$R'; SLOW='$B/slow'; FLAG='$B/flag'; OPEN=\"Couldn't open\"; SAVE=\"Couldn't save\"; cd '$D' || exit 1;"
+    P='$P'; R='$R'; SLOW='$B/slow'; FLAG='$B/flag'; RUNS='$B/runs'; OPEN=\"Couldn't open\"; SAVE=\"Couldn't save\"; cd '$D' || exit 1;"
 r() { "$VM" run "$pre $1" 2>&1; }
 check() {   # check <case> <expected> <got>
     if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected [$2], got [$3]"; failed=1; fi
 }
 
 kill_scene
-"$VM" run "cd ~; NB_DIR='$D' NB_PENDING='$P' NB_RUNTIME='$R' NB_SLOW='$B/slow' PATH='$B/bin':\$PATH \
+"$VM" run "cd ~; NB_DIR='$D' NB_PENDING='$P' NB_RUNTIME='$R' NB_SLOW='$B/slow' NB_RUNS='$B/runs' PATH='$B/bin':\$PATH \
     setsid quickshell -p \$HOME/$SCENE > ~/$LOG 2>&1 < /dev/null &"
 if ! r 'up() { [ "$(Q ready 0)" = true ] && [ "$(Q ready 1)" = true ]; }; W 150 up' >/dev/null; then
     echo "FAIL start: the scene does not answer"
@@ -128,8 +131,8 @@ check "symlink, dangling" "planted=no error=set" "$(r 'printf n0 > N.md
     case "$(Q error 1)" in "$SAVE"|"$OPEN") e=set;; *) e="[$(Q error 1)]";; esac
     echo "planted=$([ -e ../planted.txt ] && echo yes || echo no) error=$e"')"
 
-# once the links are gone, the saves they blocked go in: failed commits are tried again every 5 s
-check "links gone" "M.md=mine N.md=planted unsaved=0 error= ready=true" "$(r 'rm M.md N.md
+# once the links are gone, the saves they blocked go in (flush() tries again at once; by itself, later and later)
+check "links gone" "M.md=mine N.md=planted unsaved=0 error= ready=true" "$(r 'rm M.md N.md; Q flush 1
     t() { [ "$(cat M.md 2>/dev/null)" = mine ] && [ "$(cat N.md 2>/dev/null)" = planted ] && [ "$(Q unsaved 1)" = 0 ]; }
     W 100 t; echo "M.md=$(cat M.md) N.md=$(cat N.md) unsaved=$(Q unsaved 1) error=$(Q error 1) ready=$(Q ready 1)"')"
 
@@ -185,6 +188,51 @@ check "destroy, pending folder read-only" "X.md=x1 runtime=0" "$(r 'printf x0 > 
     t() { [ "$(Q ready 0)" = true ]; }; W 30 t; chmod 500 "$P"; Q edit 0 x1; Q drop 0
     t() { [ "$(cat X.md)" = x1 ] && ! ls "$R" 2>/dev/null | grep -q "\.json$"; }; W 50 t; chmod 700 "$P"
     echo "X.md=$(cat X.md) runtime=$(ls "$R" 2>/dev/null | grep -c "\.json$")"')"
+
+# A held text goes into the pending folder (flush) while the commit on open runs; that commit's result must not count
+# for it: the text gets its own commit.
+check "held text saved during the commit on open" "Y.md=y1 dirty=false unsaved=0 pending=0" "$(r 'printf y0 > Y.md
+    Q open 1 Y; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P" .; Q edit 1 y1; Q open 1 U
+    t() { [ "$(Q unsaved 1)" = 1 ] && [ "$(Q ready 1)" = true ]; }; W 30 t
+    touch "$SLOW.after"; Q open 1 Y; sleep 0.5; chmod 700 "$P" .; Q flush 1; rm -f "$SLOW.after"
+    t() { [ "$(cat Y.md)" = y1 ] && [ "$(Q unsaved 1)" = 0 ] && [ "$(Q dirty 1)" = false ] && [ "$(Q ready 1)" = true ]; }
+    W 150 t; echo "Y.md=$(cat Y.md) dirty=$(Q dirty 1) unsaved=$(Q unsaved 1) pending=$(ls "$P" | grep -c "^$(K Y)\..*\.json$")"')"
+
+# A held text on its way to the note when a newer text comes and the pending folder can be written again: the newer
+# one goes after it, even when another commit (the store's) runs between them.
+check "newer text while a held one is on its way" "Z.md=z2 copies=0 text=z2 dirty=false unsaved=0" "$(r 'printf z0 > Z.md
+    Q open 1 Z; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P"; touch "$SLOW"; Q edit 1 z1
+    t() { pgrep -f "notes[.]py commit-stdin" > /dev/null; }; W 150 t; chmod 700 "$P"; Q edit 1 z2; Q flush 1; rm -f "$SLOW"
+    python3 -I ~/quickdock/widgets/notes/notes.py commit "$P" "$R" > /dev/null
+    t() { [ "$(cat Z.md)" = z2 ] && [ "$(Q dirty 1)" = false ] && ! pgrep -f "notes[.]py commit" > /dev/null; }; W 150 t
+    echo "Z.md=$(cat Z.md) copies=$(ls | grep -c "^Z (conflict ") text=$(Q text 1) dirty=$(Q dirty 1) unsaved=$(Q unsaved 1)"')"
+
+# a text over 2 MB is not saved (the note could not be opened again): held, until it is trimmed
+check "too big to save" "error=Couldn't save unsaved=1 BIG.md=b0 pending=0 BIG.md=small unsaved=0" "$(r 'printf b0 > BIG.md
+    Q open 1 BIG; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; Q fill 1 2097153; sleep 1.5
+    a="error=$(Q error 1) unsaved=$(Q unsaved 1) BIG.md=$(head -c 20 BIG.md) pending=$(ls "$P" | grep -c "^$(K BIG)\..*\.json$")"
+    Q edit 1 small; t() { [ "$(cat BIG.md)" = small ] && [ "$(Q unsaved 1)" = 0 ]; }; W 30 t
+    echo "$a BIG.md=$(head -c 20 BIG.md) unsaved=$(Q unsaved 1)"')"
+
+# a failure that won't go away by itself (a link) is tried again after 5, 10, 20 s ... (2 min at most), not every
+# 5 s; flush() tries at once
+check "retries back off" "runs<=3 LK.md=mine unsaved=0" "$(r 'printf k0 > LK.md; Q make 0 LK; t() { [ "$(Q ready 0)" = true ]; }
+    W 30 t; Q edit 0 mine; ln -s ../decoy.txt .l; mv .l LK.md; t() { [ "$(Q unsaved 0)" = 1 ]; }; W 30 t
+    : > "$RUNS"; sleep 30; n=$(grep -c "commit .*$(K LK)\$" "$RUNS")
+    rm LK.md; Q flush 0; t() { [ "$(cat LK.md 2>/dev/null)" = mine ] && [ "$(Q unsaved 0)" = 0 ]; }; W 30 t
+    echo "$([ "$n" -le 3 ] && echo "runs<=3" || echo "runs=$n") LK.md=$(cat LK.md) unsaved=$(Q unsaved 0)"')"
+
+# a note without write permission opens read-only
+check "read-only note" "ready=false error=Couldn't open text=r0 RO.md=r0 pending=0" "$(r 'printf r0 > RO.md; chmod 444 RO.md
+    Q open 1 RO; t() { [ "$(Q error 1)" = "$OPEN" ]; }; W 30 t; Q edit 1 r1; sleep 1.2
+    echo "ready=$(Q ready 1) error=$(Q error 1) text=$(Q text 1) RO.md=$(cat RO.md) pending=$(ls "$P" | grep -c "^$(K RO)\..*\.json$")"')"
+
+# made read-only while open: the editor turns read-only instead of piling up a pending file per pause
+check "note made read-only while open" "ready=false error=set RO2.md=s0 piled=no" "$(r 'printf s0 > RO2.md; Q open 1 RO2
+    t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 444 RO2.md; Q edit 1 a; sleep 1; Q edit 1 ab; sleep 1; Q edit 1 abc
+    sleep 1.2; n=$(ls "$P" | grep -c "^$(K RO2)\..*\.json$")
+    case "$(Q error 1)" in "$SAVE"|"$OPEN") e=set;; *) e="[$(Q error 1)]";; esac
+    echo "ready=$(Q ready 1) error=$e RO2.md=$(cat RO2.md) piled=$([ "$n" -gt 1 ] && echo yes || echo no)"; chmod 644 RO2.md')"
 
 kill_scene
 sleep 1
