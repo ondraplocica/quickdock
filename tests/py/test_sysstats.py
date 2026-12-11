@@ -261,5 +261,78 @@ class Apps(Fake):
         self.assertEqual(out["other"]["ram"], 600 * MIB)
 
 
+class Actions(Fake):
+    def record(self):
+        path = os.path.join(self.t, "quickdock", "sysstats-lowered.json")
+        return json.load(open(path)) if os.path.exists(path) else []
+
+    def test_close_stops_the_scopes(self):
+        self.unit("app-Chat-5.scope")
+        self.unit("run-p5-i4.scope")
+        self.assertEqual(self.helper("close", "--", "app-Chat-5.scope", "run-p5-i4.scope"), {"ok": True})
+        self.assertEqual(self.calls(), [["--user", "stop", "--no-block", "--", "app-Chat-5.scope", "run-p5-i4.scope"]])
+
+    def test_close_refuses_services_slices_and_session(self):
+        self.unit("syncer.service")
+        self.unit("app-launcher.slice")
+        self.unit("app-Ok-1.scope")
+        for bad in ("syncer.service", "app-launcher.slice", "session-3.scope", "../x", "app-a/../../x-1.scope", ""):
+            self.assertEqual(self.helper("close", "--", "app-Ok-1.scope", bad, check=False),
+                             {"ok": False, "error": "refused"}, bad)
+        self.assertEqual(self.helper("close", check=False), {"ok": False, "error": "refused"})
+        self.assertEqual(self.calls(), [])
+
+    def test_close_refuses_the_dock_own_scope(self):
+        u = self.unit("app-ghostty-9.scope")
+        self.assertEqual(self.helper("close", "--self", u, "--", "app-ghostty-9.scope", check=False),
+                         {"ok": False, "error": "refused"})
+        self.assertEqual(self.calls(), [])
+
+    def test_close_of_a_unit_that_just_went_is_ok(self):
+        self.unit("app-Here-1.scope")
+        self.assertEqual(self.helper("close", "--", "app-Gone-1.scope"), {"ok": True})
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.helper("close", "--", "app-Gone-1.scope", "app-Here-1.scope"), {"ok": True})
+        self.assertEqual(self.calls(), [["--user", "stop", "--no-block", "--", "app-Here-1.scope"]])
+
+    def test_lower_and_restore(self):
+        u = self.unit("app-Busy-3.scope")
+        self.add(10, u, anon=5)
+        self.assertEqual(self.helper("lower", "--", "app-Busy-3.scope"), {"ok": True})
+        self.assertEqual(self.calls(), [["--user", "set-property", "--runtime", "--", "app-Busy-3.scope", "CPUWeight=10"]])
+        self.assertEqual(self.record(), ["app-Busy-3.scope"])
+        row = self.rows()["app-Busy-3.scope"]
+        self.assertEqual((row["lower"], row["lowered"]), (False, True))
+        self.assertEqual(self.helper("restore", "--", "app-Busy-3.scope"), {"ok": True})
+        self.assertEqual(self.calls()[-1], ["--user", "set-property", "--runtime", "--", "app-Busy-3.scope", "CPUWeight="])
+        self.assertEqual(self.record(), [])
+
+    def test_lower_refuses_a_scope_someone_else_lowered(self):
+        self.unit("app-Busy-4.scope", weight=10)
+        self.assertEqual(self.helper("lower", "--", "app-Busy-4.scope", check=False), {"ok": False, "error": "refused"})
+        self.assertEqual(self.calls(), [])
+
+    def test_restore_only_what_the_record_lists(self):
+        self.unit("app-Busy-5.scope", weight=10)
+        self.assertEqual(self.helper("restore", "--", "app-Busy-5.scope", check=False), {"ok": False, "error": "refused"})
+        self.assertEqual(self.calls(), [])
+
+    def test_systemctl_failure(self):
+        self.unit("app-Stuck-1.scope")
+        with open(os.path.join(self.t, "exit"), "w") as f:
+            f.write("1")
+        self.assertEqual(self.helper("close", "--", "app-Stuck-1.scope", check=False), {"ok": False, "error": "failed"})
+        self.assertEqual(self.helper("lower", "--", "app-Stuck-1.scope", check=False), {"ok": False, "error": "failed"})
+        self.assertEqual(self.record(), [])
+
+    def test_records_of_gone_scopes_are_dropped(self):
+        self.unit("app-Busy-6.scope")
+        self.helper("lower", "--", "app-Busy-6.scope")
+        os.unlink(os.path.join(self.cg + APPS, "app-Busy-6.scope", "cpu.weight"))
+        os.rmdir(os.path.join(self.cg + APPS, "app-Busy-6.scope"))
+        self.helper("apps")
+        self.assertEqual(self.record(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

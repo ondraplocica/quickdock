@@ -4,7 +4,18 @@ Run as `python3 -I sysstats.py <cmd> ...`; prints one JSON line.
   sysstats.py apps [--self <cgroup>]   -> {"ok", "apps": [row...], "other": {"ram"}}
       row = {"id", "units", "scopes", "desktop", "exec", "name", "ram", "swap", "cpu", "close", "lower", "lowered"}
       (ram, swap in bytes; cpu in % of the whole machine since the last call; rows by ram, largest first)
---self is the dock's own cgroup (the path after "0::" in its /proc/self/cgroup): that unit's row gets no buttons.
+  sysstats.py close|lower|restore [--self <cgroup>] -- <unit>...   -> {"ok"} or {"ok": false, "error": "refused"|"failed"}
+--self is the dock's own cgroup (the path after "0::" in its /proc/self/cgroup): that unit's row gets no buttons, and
+the actions refuse it.
+
+Actions only touch transient app scopes (app-*.scope, run-*.scope) directly under the user's app.slice, checked again
+right before acting; anything else is refused before systemctl runs. A scope that is already gone is skipped (the app
+quit on its own), so closing it is no error.
+- close: `systemctl --user stop --no-block -- <scopes>`: SIGTERM to every process in them, SIGKILL after the stop
+  timeout. A Chromium or Electron main process takes its renderers with it, wherever they live.
+- lower: `systemctl --user set-property --runtime -- <scope> CPUWeight=10` for each scope, unless someone else already
+  changed its weight; the scopes go into sysstats-lowered.json. A transient unit's runtime drop-ins go away with it.
+- restore: `CPUWeight=` (the default again) for the scopes that record lists; anything else is refused.
 
 Apps are the direct children of the user manager's app.slice: app-<id>-<n>.scope (a desktop entry's app),
 app-flatpak-<id>-<n>.scope, run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and
@@ -197,11 +208,18 @@ def weight(unit):
         return DEFAULT_WEIGHT
 
 
+def exists(unit):
+    return os.path.isdir(CGROUP + APP_SLICE + "/" + unit)
+
+
 def lowered_record():
-    """The scopes this helper lowered that still exist."""
+    """The scopes this helper lowered that still exist; drops the others from the file."""
     rec = load_json(LOWERED_FILE, [])
-    return [u for u in rec if isinstance(u, str) and os.path.isdir(CGROUP + APP_SLICE + "/" + u)] \
-        if isinstance(rec, list) else []
+    rec = [u for u in rec if isinstance(u, str)] if isinstance(rec, list) else []
+    live = [u for u in rec if is_scope(u) and exists(u)]
+    if live != rec:
+        save_json(LOWERED_FILE, live)
+    return live
 
 
 def meminfo_used():
@@ -289,6 +307,47 @@ def cmd_apps(self_cgroup):
     return {"ok": True, "apps": out, "other": {"ram": max(0, used - sum(r["ram"] for r in out))}}
 
 
+def systemctl(*args):
+    """True if `systemctl --user <args>` succeeded."""
+    try:
+        return subprocess.run([SYSTEMCTL, "--user"] + list(args), capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def cmd_action(cmd, units, self_cgroup):
+    self_unit = unit_of(self_cgroup) if self_cgroup else None
+    if not units or any(not is_scope(u) or u == self_unit for u in units):
+        return {"ok": False, "error": "refused"}
+    record = lowered_record()
+    live = [u for u in units if exists(u)]
+    if cmd == "close":
+        return {"ok": True} if not live or systemctl("stop", "--no-block", "--", *live) else \
+            {"ok": False, "error": "failed"}
+    if cmd == "lower":
+        if any(weight(u) != DEFAULT_WEIGHT and u not in record for u in live):
+            return {"ok": False, "error": "refused"}
+        ok = True
+        for u in live:
+            if systemctl("set-property", "--runtime", "--", u, "CPUWeight=10"):
+                record = record + [u] if u not in record else record
+            else:
+                ok = False
+        save_json(LOWERED_FILE, record)
+        return {"ok": True} if ok else {"ok": False, "error": "failed"}
+    # restore
+    if any(u not in record for u in live):
+        return {"ok": False, "error": "refused"}
+    ok = True
+    for u in live:
+        if systemctl("set-property", "--runtime", "--", u, "CPUWeight="):
+            record = [x for x in record if x != u]
+        else:
+            ok = False
+    save_json(LOWERED_FILE, record)
+    return {"ok": True} if ok else {"ok": False, "error": "failed"}
+
+
 def main(argv):
     args = argv[1:]
     self_cgroup = ""
@@ -299,6 +358,11 @@ def main(argv):
     cmd = args[0] if args else ""
     if cmd == "apps":
         return cmd_apps(self_cgroup)
+    if cmd in ("close", "lower", "restore"):
+        units = args[1:]
+        if units[:1] == ["--"]:
+            units = units[1:]
+        return cmd_action(cmd, units, self_cgroup)
     return {"ok": False, "error": "bad-input"}
 
 
