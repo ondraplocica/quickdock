@@ -201,3 +201,35 @@ function sortNotes(notes, pinned) {
         return x.title < y.title ? -1 : x.title > y.title ? 1 : 0;
     }).map(function (e) { return e.note; });
 }
+
+// Invisible or direction-changing characters a title must not hide (notes.py INVISIBLE): zero-width space and
+// non-joiner, LRM, RLM, BOM, line and paragraph separators, bidi embeddings, overrides and isolates.
+const INVISIBLE = "\u200b\u200c\u200e\u200f\ufeff\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069";
+
+// The title `notes.py new` makes of t (safe_title there; keep the two alike): / \, control characters, lone surrogates
+// and invisible characters become -; no leading dots or surrounding spaces; at most 120 characters and 200 bytes as
+// UTF-8; empty becomes Untitled.
+function safeTitle(t) {
+    let s = "";
+    for (const c of String(t)) {
+        const n = c.codePointAt(0);
+        const bad = c === "/" || c === "\\" || n < 0x20 || (n >= 0x7f && n < 0xa0)
+            || (n >= 0xd800 && n < 0xe000) || INVISIBLE.indexOf(c) >= 0;
+        s += bad ? "-" : c;
+    }
+    for (;;) {
+        const u = s.trim().replace(/^\.+/, "");
+        if (u === s) break;
+        s = u;
+    }
+    const cps = Array.from(s).slice(0, 120);
+    let bytes = 0;
+    for (const c of cps) bytes += utf8Length(c);
+    while (bytes > 200) bytes -= utf8Length(cps.pop());
+    return cps.join("").replace(/\s+$/, "") || "Untitled";
+}
+
+function utf8Length(c) {
+    const n = c.codePointAt(0);
+    return n < 0x80 ? 1 : n < 0x800 ? 2 : n < 0x10000 ? 3 : 4;
+}

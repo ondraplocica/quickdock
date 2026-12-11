@@ -23,8 +23,14 @@ import "../../core"
 // adopted (reloaded()) while nothing is unsaved, and otherwise left to the next commit's conflict copy. It follows a
 // link renamed over the note and then watches the link's target, so every read points it at the note again, and while
 // the note is a link or missing it is read again after 5, 10, 20 s ... up to 2 min (recheck(): at once).
-// frozen (the owner renames or trashes the note): edits are refused and the buffer saves nothing of its own accord;
-// flush() still saves what was typed before, and runs already started finish.
+// frozen (the owner trashes the note): edits are refused and the buffer saves nothing of its own accord; flush() still
+// saves what was typed before, and runs already started finish.
+// paused (the owner renames the note): edits are taken, so keys typed right after a rename aren't lost, but the buffer
+// saves nothing of its own accord, and a new title or folder waits until the pause ends; flush() still saves. Once the
+// file has moved, moved() takes the buffer along in place: the text, what it builds on and `ready` stay, and the
+// watcher follows the new file. Text typed meanwhile is saved into the new file when the pause ends.
+// existed: the open note was on disk while open (a read found it or a save wrote it); lost: it was, and a read found it
+// missing since (deleted or renamed elsewhere), until a save writes it again. A note never written is neither.
 // One helper run at a time per note; an old note's runs go on after a switch.
 Item {
     id: buf
@@ -42,8 +48,10 @@ Item {
     }
     // the owner passes Dock.launch; used only on destruction
     property var launch: null
-    // set by the owner while it renames or trashes this note
+    // set by the owner while it trashes this note
     property bool frozen: false
+    // set by the owner while it renames this note
+    property bool paused: false
     readonly property string text: d.text
     readonly property bool dirty: d.dirty
     // the first read is done, the note can be edited and isn't frozen; the editor is read-only while false
@@ -51,6 +59,8 @@ Item {
     readonly property string error: d.unsaved > 0 ? "Couldn't save" : d.error
     // notes whose newest text is held in memory or whose last commit failed
     readonly property int unsaved: d.unsaved
+    readonly property bool existed: d.existed
+    readonly property bool lost: d.lost
     signal saved()
     // the text was replaced from disk (another note opened, or the file changed outside): the editor resets to it
     signal reloaded()
@@ -60,7 +70,7 @@ Item {
         if (!buf.ready || t === d.text) return;
         d.text = t;
         d.dirty = true;
-        saveTimer.restart();
+        if (!buf.paused) saveTimer.restart();
     }
     // saves now, and tries again at once whatever couldn't be saved
     function flush() {
@@ -71,13 +81,45 @@ Item {
         d.readDelay = 0;
         d.changed();
     }
+    // The owner renamed note `from` in `folder` to `to`, while it paused the buffer. If the buffer is on that note it
+    // moves along in place; if its title is `from` (not changed meanwhile) the title follows. `created`: `from` was
+    // never written and `to` is a new, empty file, which the next save builds on.
+    function moved(folder: string, from: string, to: string, created: bool) {
+        const f = folder.replace(/\/+$/, "");
+        const follow = buf.title === from && buf.folder.replace(/\/+$/, "") === f;
+        const t = d.target(f, to);
+        if (t && d.path !== "" && d.loaded && d.folder === f && d.title === from && t.path !== d.path) {
+            // reads of the old name are dropped; one of the new name follows
+            d.gen++;
+            d.title = t.title;
+            d.path = t.path;
+            d.key = t.key;
+            d.lost = false;
+            if (created && d.base === null) d.base = Qt.md5("");
+            d.readDelay = 0;
+            readTimer.stop();
+            watcher.path = t.path;
+            d.changed();
+        }
+        // open() finds the buffer on the note already, unless it wasn't read yet
+        if (follow) buf.title = to;
+    }
 
     onFrozenChanged: {
         if (frozen) saveTimer.stop();
-        else if (d.path !== "" && d.dirty) saveTimer.restart();
+        else if (d.path !== "" && d.dirty && !paused) saveTimer.restart();
     }
-    onFolderChanged: d.open()
-    onTitleChanged: d.open()
+    onPausedChanged: {
+        if (paused) {
+            saveTimer.stop();
+            return;
+        }
+        // a title or folder asked for meanwhile
+        d.open();
+        if (d.path !== "" && d.dirty && !frozen) saveTimer.restart();
+    }
+    onFolderChanged: if (!paused) d.open()
+    onTitleChanged: if (!paused) d.open()
     Component.onCompleted: {
         d.live = true;
         d.open();
@@ -110,6 +152,8 @@ Item {
         property bool ready
         property string error               // "Couldn't open"; `unsaved` decides "Couldn't save"
         property bool loaded                // its first read came back
+        property bool existed
+        property bool lost
         // hash of the version the open note's next save builds on: a pending save's `base` (null: none)
         property var base: null
         property bool wantOpen              // the commit before its first read
@@ -141,9 +185,8 @@ Item {
             return [cmd, buf.pendingDir].concat(buf.runtimeDir !== "" ? [buf.runtimeDir] : [], [key]);
         }
 
-        // {folder, title, path, key} of the note asked for; null for none; false for a title that isn't a plain name
-        function target() {
-            const f = buf.folder.replace(/\/+$/, ""), t = buf.title;
+        // {folder, title, path, key} of note t in folder f; null for none; false for a title that isn't a plain name
+        function target(f, t) {
             if (t === "") return null;
             if (!f.startsWith("/") || f.includes("\0") || t.includes("/") || t.includes("\0") || t.startsWith("."))
                 return false;
@@ -182,7 +225,7 @@ Item {
 
         function open() {
             if (!d.live) return;
-            const t = d.target();
+            const t = d.target(buf.folder.replace(/\/+$/, ""), buf.title);
             const path = t ? t.path : "";
             if (path !== "" && path === d.path) return;
             // the note before: its text as a save, committed after the switch
@@ -199,6 +242,8 @@ Item {
             d.dirty = false;
             d.ready = false;
             d.loaded = false;
+            d.existed = false;
+            d.lost = false;
             d.base = null;
             d.opened = null;
             d.readDelay = 0;
@@ -285,12 +330,13 @@ Item {
         }
 
         // held texts into the pending folder if it takes them now, failed commits again, once their wait is over
-        // (`now`: at once; the open note while frozen only then); `skip`: just recorded
+        // (`now`: at once; the open note while frozen or paused only then); `skip`: just recorded
         function retry(skip, now) {
             const t = Date.now();
             for (const key of Object.keys(d.saves)) {
                 const e = d.saves[key];
-                if (key !== skip && (e.held || e.failed) && (now || (t >= e.next && !(buf.frozen && key === d.key)))) {
+                const waits = (buf.frozen || buf.paused) && key === d.key;
+                if (key !== skip && (e.held || e.failed) && (now || (t >= e.next && !waits))) {
                     if (e.held) d.put(e);
                     else e.again = true;
                 }
@@ -401,10 +447,12 @@ Item {
         // text is in the note now: the open note is no longer dirty if it still holds it
         function landed(key, text) {
             if (key !== d.key || d.path === "" || !d.loaded) return;
+            d.existed = true;
+            d.lost = false;
             if (text !== null) {
                 d.base = Qt.md5(text);
                 if (d.text === text) d.dirty = false;
-                else if (d.dirty && !saveTimer.running && !buf.frozen) saveTimer.restart();
+                else if (d.dirty && !saveTimer.running && !buf.frozen && !buf.paused) saveTimer.restart();
             }
             buf.saved();
         }
@@ -422,6 +470,12 @@ Item {
             } else {
                 d.readDelay = 0;
                 readTimer.stop();
+            }
+            if (ok) {
+                d.existed = true;
+                d.lost = false;
+            } else if (o && o.error === "missing") {
+                d.lost = d.existed;
             }
             if ((ok && !o.readonly) || (o && o.error === "missing")) {
                 // missing: a new note, or deleted outside; the next save writes it (again)

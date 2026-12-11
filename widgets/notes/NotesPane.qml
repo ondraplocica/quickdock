@@ -6,12 +6,19 @@ import "../../core"
 // newest first; title and first words). Right: the open note's title, which renames it on Enter or when it loses
 // focus, the buttons (+ new note, Pin / Unpin, Delete with a second click to confirm, pop-out unless inWindow) and the
 // editor. It shows `buffer`'s note; picking a note asks the owner (openRequested), which decides which buffer takes it.
-// The cursor of each note is kept in memory by title and put back when the note opens again.
+// The cursor of each note is kept in `cursors` by title and put back when the note opens again; panes that pass the same
+// map share it. A rename keeps the cursor where it is (the buffer moves along with the file, text and all).
+// Only an `active` pane gives its editor the buffer. Each bar has its own dropdown and pane on the same buffer, and the
+// one in use is active: an editor without the buffer can't send it a stale text, and one that gets it loads the
+// buffer's text as it is now.
 Item {
     id: pane
     property NotesStore store: null
     property NoteBuffer buffer: null
     property bool inWindow: false
+    property bool active: true
+    // title -> cursor
+    property var cursors: ({})
     signal openRequested(string title)
     signal popOutRequested()
 
@@ -22,9 +29,6 @@ Item {
     function focusTitle() {
         titleInput.forceActiveFocus();
         titleInput.selectAll();
-    }
-    function search(q) {
-        searchInput.text = q;
     }
     function open(title) {
         if (!pane.buffer || title !== pane.buffer.title) pane.openRequested(title);
@@ -39,8 +43,17 @@ Item {
     // a dropdown showing glass: lighter fills (WRITING_WIDGETS.md, "What you get for free")
     readonly property color fill: !!QsWindow.window && QsWindow.window.glassShown === true ? Theme.glassFill : Theme.tileFill
 
-    onBufferChanged: d.follow()
-    Component.onCompleted: d.follow()
+    onBufferChanged: {
+        d.follow();
+        d.attach();
+    }
+    onActiveChanged: d.attach()
+    onItemsChanged: d.relist()
+    Component.onCompleted: {
+        d.follow();
+        d.attach();
+        d.relist();
+    }
     Connections {
         target: pane.buffer
         function onTitleChanged() { d.follow(); }
@@ -51,28 +64,58 @@ Item {
         function onQueryChanged() {
             if (searchInput.text !== pane.store.query) searchInput.text = pane.store.query;
         }
-        // the renamed note's cursor goes with it
+        // the renamed note's cursor goes with it; the buffer on it moves in place, so its cursor stays
         function onRenamed(from, to) {
-            const c = from === d.shown ? editor.cursor : d.cursors[from];
-            delete d.cursors[from];
-            if (c !== undefined) d.cursors[to] = c;
+            if (pane.cursors[from] !== undefined) {
+                pane.cursors[to] = pane.cursors[from];
+                delete pane.cursors[from];
+            }
+            if (from === d.shown) d.renamedTo = to;
+        }
+    }
+    // the cursor of the shown note, as it moves
+    Connections {
+        target: editor
+        function onCursorChanged() {
+            if (pane.active && editor.buffer && d.shown !== "") pane.cursors[d.shown] = editor.cursor;
         }
     }
 
     QtObject {
         id: d
-        property var cursors: ({})         // title -> cursor
         property string shown              // the title the editor and the title field are on
         property string renaming           // the title a rename from the title field is running for
+        property string renamedTo          // the shown note was renamed to this; the buffer follows
+        property string listQuery          // the query the list was last filled for
 
-        // the buffer is on another note (or another buffer came): the cursor of the note before is kept, this one's
-        // set (the editor keeps it until the note's text is in)
+        // the buffer is on another note (or another buffer came): this note's cursor is set (the editor keeps it until
+        // the note's text is in); after a rename the editor keeps its text and its cursor
         function follow() {
-            if (d.shown !== "") d.cursors[d.shown] = editor.cursor;
-            d.shown = pane.title;
-            editor.cursor = d.cursors[d.shown] !== undefined ? d.cursors[d.shown] : 0;
-            titleInput.text = d.shown;
+            const t = pane.title, kept = d.renamedTo !== "" && t === d.renamedTo;
+            d.renamedTo = "";
+            d.shown = t;
+            if (!kept) editor.cursor = pane.cursors[t] !== undefined ? pane.cursors[t] : 0;
+            else if (pane.active) pane.cursors[t] = editor.cursor;
+            titleInput.text = t;
             del.armed = false;
+        }
+
+        // the editor gets the buffer while the pane is active, with the note's cursor
+        function attach() {
+            const b = pane.active ? pane.buffer : null;
+            if (editor.buffer === b) return;
+            if (b) editor.cursor = pane.cursors[d.shown] !== undefined ? pane.cursors[d.shown] : 0;
+            editor.buffer = b;
+        }
+
+        // a new list: one read again for the same query keeps its scroll position
+        function relist() {
+            const same = !!pane.store && d.listQuery === pane.store.query, y = list.contentY;
+            d.listQuery = pane.store ? pane.store.query : "";
+            list.model = pane.items;
+            if (!same) return;
+            list.forceLayout();
+            list.contentY = Math.max(0, Math.min(y, list.contentHeight - list.height));
         }
 
         function commitTitle() {
@@ -149,7 +192,6 @@ Item {
         clip: true
         spacing: 2
         boundsBehavior: Flickable.StopAtBounds
-        model: pane.items
         delegate: Rectangle {
             id: row
             required property var modelData
@@ -320,7 +362,6 @@ Item {
             NoteEditor {
                 id: editor
                 anchors { fill: parent; margins: 10 }
-                buffer: pane.buffer
             }
         }
     }
