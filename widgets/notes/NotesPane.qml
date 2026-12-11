@@ -67,11 +67,12 @@ Item {
         function onQueryChanged() {
             if (searchInput.text !== pane.store.query) searchInput.text = pane.store.query;
         }
-        // the renamed note's cursor goes with it; the buffer on it moves in place, so its cursor stays
+        // the renamed note's cursor goes with it; the buffer on it moves in place, so its cursor stays. The old title's
+        // key stays, undefined: a delete could crash Qt 6.10's JS engine after many renames (see NoteBuffer's saves).
         function onRenamed(from, to) {
             if (pane.cursors[from] !== undefined) {
                 pane.cursors[to] = pane.cursors[from];
-                delete pane.cursors[from];
+                pane.cursors[from] = undefined;
             }
             if (from === d.shown) d.renamedTo = to;
         }

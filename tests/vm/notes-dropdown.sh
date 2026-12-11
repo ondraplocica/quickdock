@@ -33,8 +33,9 @@ tmp=$(mktemp -d)
 # show <title>: the note with line breaks as "\n"; waitfor <title> <text> [tenths]: "ok" once the note holds the text,
 # else what it holds; pinned: widgetConfig.notes.pinned of dock.json as compact JSON; waitpin <json>: pinned once it is
 # that (3 s at most); setfolder <folder>: widgetConfig.notes.folder ("" removes it), written in place as the dock
-# would; dock: the PIDs of the dock from ~/quickdock; stop: that dock, the safe way; start: starts it (with the stub);
-# up: waits until it answers.
+# would; dock: the PIDs of the dock from ~/quickdock, also of the one start() made after Quickshell's crash handler
+# started it again (no -p in its command line, the stub first in its PATH); stop: that dock, the safe way; start:
+# starts it (with the stub); up: waits until it answers.
 pre='N=$HOME/.local/share/quickdock/notes OLD=$HOME/.local/share/quickdock/notes.md CFG=$HOME/quickdock/config/dock.json
     M=$HOME/.local/share/quickdock/notes-moved RO=$HOME/.local/share/quickdock/notes-ro
     PD=${XDG_STATE_HOME:-$HOME/.local/state}/quickdock/notes-pending ST=$HOME/.cache/quickdock-notes-dropdown
@@ -57,7 +58,8 @@ with open(sys.argv[1], \"r+\") as f:
     f.truncate(0)
     f.write(s)" "$CFG" "$1"; }
     dock() { for p in $(pgrep -x quickshell); do
-            tr "\0" " " < /proc/$p/cmdline | grep -q -- "-p $HOME/quickdock \$" && echo $p
+            if tr "\0" " " < /proc/$p/cmdline | grep -q -- "-p $HOME/quickdock \$" ||
+                tr "\0" "\n" 2>/dev/null < /proc/$p/environ | grep -q -- "^PATH=$ST:"; then echo $p; fi
         done; true; }
     stop() { Q closeAll > /dev/null 2>&1; sleep 1.5; for p in $(dock); do kill $p; done; true; }
     start() { (cd ~; PATH="$ST:$PATH" setsid quickshell -p "$HOME/quickdock" > ~/dock.log 2>&1 < /dev/null &); }
@@ -113,7 +115,7 @@ EOF
     chmod -R u+rwx "$N" "$RO" 2>/dev/null
     rm -rf "$N" "$M" "$RO" "$PD" "$XDG_RUNTIME_DIR/quickdock/notes-pending" "$ST"
     mkdir -p "$(dirname "$OLD")" && printf "old text" > "$OLD" && touch -d "2026-01-02 03:04:05" "$OLD"
-    mkdir -p "$ST" && sed -e "s|@ST@|$ST|g" -e "s|@PY@|$(command -v python3)|" > "$ST/python3" <<"STUB"
+    mkdir -p "$ST" && touch "$ST/begun" && sed -e "s|@ST@|$ST|g" -e "s|@PY@|$(command -v python3)|" > "$ST/python3" <<"STUB"
 #!/bin/sh
 if [ "${2##*/}" = notes.py ]; then
     case "$3" in
@@ -232,11 +234,14 @@ at() { python3 -c "import sys; s = float(sys.argv[5]); print(round(int(sys.argv[
 # scaled <n> -> round(n * dropScale)
 scaled() { python3 -c "import sys; print(round(float(sys.argv[1]) * float(sys.argv[2])))" "$1" "$s"; }
 
-# logcheck <case>: the plan's check of the dock's log, and nothing from widgets/notes but the one line per editor when
+# logcheck <case>: no crash report from Quickshell since the set up (~/.cache/quickshell/crashes), the plan's check of
+# the dock's log, and nothing from widgets/notes but the one line per editor when
 # org.kde.syntaxhighlighting is missing
 logcheck() {
     local log
-    log=$("$VM" run 'grep -E "ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+" ~/dock.log |
+    log=$(r 'find ~/.cache/quickshell/crashes -mindepth 1 -maxdepth 1 -newer "$ST/begun" -printf "crash report: %p\n" \
+            2>/dev/null
+        grep -E "ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+" ~/dock.log |
         grep -v -e "widget failed" -e "AccountsService/icons"
         grep -a "widgets/notes/" ~/dock.log |
         grep -av "Highlight.qml\[2:1\]: module \"org.kde.syntaxhighlighting\" is not installed"')
