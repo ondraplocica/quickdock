@@ -6,15 +6,17 @@
   notes.py rename <folder>     stdin {"from", "to"}  -> {"ok", "title"}
   notes.py trash <folder>      stdin {"title"}       -> {"ok"}   moves it to <folder>/.trash/<title> YYYY-MM-DD HHMMSS.md
   notes.py import <folder> <oldfile>                 -> {"ok", "imported": bool}   the old single notes file -> Scratch.md,
-                                                        only while the folder has no notes and the old file has text
+                                                        only while the folder has no notes and no .trash, and the old
+                                                        file has text
   notes.py conflict <folder>   stdin {"title"}       -> {"ok", "title"}   copies the file on disk to
                                                         "<title> (conflict YYYY-MM-DD HHMM).md" and returns that title
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
-Notes are the *.md files directly in the folder; hidden files and subfolders don't count. Paths may start with ~.
+Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
+count: a synced folder could hold a link to a private file. Paths must be absolute and may start with ~.
 stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "io"}.
 """
-import json, os, re, stat, sys, tempfile, time, unicodedata
+import codecs, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
 from typing import NoReturn
 
 READ_MAX = 2 * 1024 * 1024        # list and search read at most this much of each file
@@ -25,6 +27,10 @@ NAME_MAX = 255
 # A list item with an unticked box: the rule checkboxOnLine in notes.js uses (marker -, *, + or digits then . or ),
 # any indent of spaces or tabs, at least one space or tab, then the box).
 OPEN_BOX = re.compile(r"^[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+\[ \]", re.M)
+# Invisible or direction-changing characters a title must not hide: zero-width space and non-joiner, LRM, RLM, BOM,
+# bidi embeddings, overrides and isolates, line and paragraph separators. U+200D stays: emoji sequences use it.
+INVISIBLE = frozenset("​‌‎‏﻿  " + "".join(map(chr, range(0x202A, 0x202F)))
+                      + "".join(map(chr, range(0x2066, 0x206A))))
 
 
 def out(o) -> NoReturn:
@@ -45,10 +51,10 @@ def _fit(s, chars, nbytes):
 
 
 def safe_title(t):
-    """A title that is also a safe file name: / \\ and control characters become -, no leading dots or surrounding
-    spaces, at most 120 characters (and 200 bytes); empty becomes Untitled. Lone surrogates count as control
-    characters."""
-    t = "".join("-" if c in "/\\" or unicodedata.category(c) in ("Cc", "Cs") else c for c in t)
+    """A title that is also a safe file name: / \\, control characters, lone surrogates and invisible or
+    direction-changing characters become -; no leading dots or surrounding spaces; at most 120 characters (and 200
+    bytes); empty becomes Untitled."""
+    t = "".join("-" if c in "/\\" or c in INVISIBLE or unicodedata.category(c) in ("Cc", "Cs") else c for c in t)
     while True:
         s = t.strip().lstrip(".")
         if s == t:
@@ -57,28 +63,43 @@ def safe_title(t):
     return _fit(t, TITLE_CHARS, TITLE_BYTES) or "Untitled"
 
 
-def _free(folder, base, tail="", chars=NAME_MAX):
-    """The first of '<base><tail>', '<base><tail> 2', ... whose .md file doesn't exist in folder. base is shortened so
-    the name keeps to `chars` characters and the file name to 255 bytes."""
+def _free(folder, base, tail="", chars=NAME_MAX, own=None):
+    """The first of '<base><tail>', '<base><tail> 2', ... whose .md file doesn't exist in folder (`own`, the name of
+    the note being renamed, counts as free). base is shortened so the name keeps to `chars` characters and the file
+    name to 255 bytes."""
     n = 1
     while True:
         extra = tail + (" %d" % n if n > 1 else "")
         name = _fit(base, chars - len(extra), NAME_MAX - len(os.fsencode(extra + ".md"))) + extra
-        if not os.path.lexists(os.path.join(folder, name + ".md")):
+        if name == own or not os.path.lexists(os.path.join(folder, name + ".md")):
             return name
         n += 1
 
 
-def unique_title(folder, t):
-    """safe_title(t), with " 2", " 3", ... when a note (or anything else) already has that name."""
-    return _free(folder, safe_title(t), chars=TITLE_CHARS)
+def unique_title(folder, t, own=None):
+    """safe_title(t), with " 2", " 3", ... when a note (or anything else) already has that name. `own`: the title of
+    the note being renamed, whose name counts as free."""
+    return _free(folder, safe_title(t), chars=TITLE_CHARS, own=own)
+
+
+def _utf8(name):
+    try:
+        name.encode("utf-8")
+        return True
+    except UnicodeEncodeError:         # a file name that isn't UTF-8 comes back from listdir as surrogate escapes
+        return False
+
+
+def _abspath(arg):
+    p = os.path.expanduser(arg)
+    if not os.path.isabs(p) or "\0" in p:
+        fail("bad-input")
+    return p
 
 
 def _folder(arg):
     """The folder argument as an absolute path; created with mode 0700 if missing."""
-    f = os.path.expanduser(arg)
-    if not os.path.isabs(f) or "\0" in f:
-        fail("bad-input")
+    f = _abspath(arg)
     if not os.path.isdir(f):
         os.makedirs(f, mode=0o700, exist_ok=True)
         os.chmod(f, 0o700)
@@ -86,32 +107,49 @@ def _folder(arg):
 
 
 def _note(folder, title):
-    """Path of an existing note. Titles from callers are names, never paths."""
-    if not isinstance(title, str) or not title or "/" in title or "\0" in title or title.startswith("."):
+    """Path of an existing note. Titles from callers are names, never paths; a link is not a note."""
+    if not isinstance(title, str) or not title or "/" in title or "\0" in title or title.startswith(".") \
+            or not _utf8(title):
         fail("bad-input")
     p = os.path.join(folder, title + ".md")
-    if not os.path.isfile(p):
-        fail("missing")
-    return p
+    try:
+        if stat.S_ISREG(os.lstat(p).st_mode):
+            return p
+    except FileNotFoundError:
+        pass
+    fail("missing")
+
+
+def _open_note(path):
+    """A note opened for reading: never through a link (O_NOFOLLOW), and never a FIFO or device swapped in after the
+    check (O_NONBLOCK, then fstat)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("not a regular file: " + path)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _stdin(*keys):
     """The string fields `keys` of the one JSON line on stdin."""
     try:
         j = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
-    except ValueError:
+    except Exception:                  # also RecursionError from deeply nested input
         fail("bad-input")
     if not isinstance(j, dict) or any(not isinstance(j.get(k), str) for k in keys):
         fail("bad-input")
     return [j[k] for k in keys]
 
 
-def _write_new(path, data):
-    """Writes a file through a hidden temp file in the same folder, then os.replace."""
+def _copy_new(path, src):
+    """Copies the open file src to path through a hidden temp file in the same folder, then os.replace."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            shutil.copyfileobj(src, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -123,16 +161,25 @@ def _write_new(path, data):
         raise
 
 
+def _has_text(f):
+    """Whether the open file holds anything but white space, read in chunks."""
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    while chunk := f.read(1 << 16):
+        if dec.decode(chunk).strip():
+            return True
+    return bool(dec.decode(b"", final=True).strip())
+
+
 def _notes(folder):
     """[(title, path, mtime)] for the notes in folder, newest first."""
     found = []
     for name in os.listdir(folder):
-        if name.startswith(".") or not name.endswith(".md"):
+        if name.startswith(".") or not name.endswith(".md") or not _utf8(name):
             continue
         p = os.path.join(folder, name)
         try:
-            st = os.stat(p)
-        except OSError:                # gone meanwhile, or a dangling link
+            st = os.lstat(p)
+        except OSError:                # gone meanwhile
             continue
         if stat.S_ISREG(st.st_mode):
             found.append((name[:-3], p, int(st.st_mtime)))
@@ -142,7 +189,7 @@ def _notes(folder):
 
 def _read(path):
     try:
-        with open(path, "rb") as f:
+        with _open_note(path) as f:
             return f.read(READ_MAX).decode("utf-8", "replace")
     except OSError:                    # unreadable: still listed, without text
         return ""
@@ -196,10 +243,11 @@ def cmd_new(folder):
 def cmd_rename(folder):
     old, new = _stdin("from", "to")
     src = _note(folder, old)
-    if safe_title(new) == old:
+    if new == old:
         out({"ok": True, "title": old})
-    title = unique_title(folder, new)
-    os.rename(src, os.path.join(folder, title + ".md"))
+    title = unique_title(folder, new, own=old)
+    if title != old:
+        os.rename(src, os.path.join(folder, title + ".md"))
     out({"ok": True, "title": title})
 
 
@@ -207,31 +255,35 @@ def cmd_trash(folder):
     [title] = _stdin("title")
     src = _note(folder, title)
     trash = os.path.join(folder, ".trash")
-    if not os.path.isdir(trash):
+    try:
         os.mkdir(trash, 0o700)
+    except FileExistsError:
+        pass
+    if not stat.S_ISDIR(os.lstat(trash).st_mode):          # a link would move the note out of the folder
+        raise OSError("not a folder: " + trash)
     name = _free(trash, title, " " + time.strftime("%Y-%m-%d %H%M%S"))
     os.rename(src, os.path.join(trash, name + ".md"))
     out({"ok": True})
 
 
 def cmd_import(folder, oldfile):
-    old = os.path.expanduser(oldfile)
-    if _notes(folder) or not os.path.isfile(old):
+    old = _abspath(oldfile)
+    # A .trash means notes were made here and thrown away: a trashed Scratch must not come back.
+    if _notes(folder) or os.path.lexists(os.path.join(folder, ".trash")) or not os.path.isfile(old):
         out({"ok": True, "imported": False})
     with open(old, "rb") as f:
-        data = f.read()
-    if not data.decode("utf-8", "replace").strip():
-        out({"ok": True, "imported": False})
-    _write_new(os.path.join(folder, unique_title(folder, "Scratch") + ".md"), data)
+        if not _has_text(f):
+            out({"ok": True, "imported": False})
+        f.seek(0)
+        _copy_new(os.path.join(folder, unique_title(folder, "Scratch") + ".md"), f)
     out({"ok": True, "imported": True})
 
 
 def cmd_conflict(folder):
     [title] = _stdin("title")
-    with open(_note(folder, title), "rb") as f:
-        data = f.read()
-    name = _free(folder, title, " (conflict %s)" % time.strftime("%Y-%m-%d %H%M"))
-    _write_new(os.path.join(folder, name + ".md"), data)
+    with _open_note(_note(folder, title)) as f:
+        name = _free(folder, title, " (conflict %s)" % time.strftime("%Y-%m-%d %H%M"))
+        _copy_new(os.path.join(folder, name + ".md"), f)
     out({"ok": True, "title": name})
 
 
