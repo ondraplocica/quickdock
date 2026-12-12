@@ -348,6 +348,7 @@ print(c[\"at\"][0], c[\"at\"][1], c[\"size\"][0], c[\"size\"][1])'")
     # Copy on the first row ("List files": the search cleared, Esc)
     opendrop "find the commands again"
     key -k Escape
+    r 'wl-copy none > /dev/null 2>&1 < /dev/null' > /dev/null
     sleep 1
     tap 571 90
     out=$(r 'wl-paste -n 2>&1')
@@ -367,7 +368,7 @@ print(c[\"at\"][0], c[\"at\"][1], c[\"size\"][0], c[\"size\"][1])'")
     tap 605 82
     key " 2"
     ctrl -k Return
-    filecheck "edit" C 't == open(sys.argv[1].replace("commands.md", "before.md")).read().replace("## Echo\n", "## Echo 2\n", 1)'
+    filecheck "edit" C '"## Echo 2\n" in t and t == open(sys.argv[1].replace("commands.md", "before.md")).read().replace("## Echo\n", "## Echo 2\n", 1)'
 
     # a command added by hand shows within 2 s
     r 'printf "%s\n" "" "## Hand" "" "\`\`\`sh" "uptime" "\`\`\`" >> "$C"' > /dev/null
@@ -394,22 +395,16 @@ print(c[\"at\"][0], c[\"at\"][1], c[\"size\"][0], c[\"size\"][1])'")
         key -k Escape
     fi
 
-    # Delete twice on "Echo 2" (now row 1, below "Hand x": y 114, 56 px); its edit row's buttons are about 116 px
-    # lower, at the right
+    # Delete twice on "Echo 2" (now row 1, below "Hand x": y 114, 56 px). Its edit row: three 30 px fields 6 px apart
+    # from y 122, then the buttons, centred at y 244 and ending at x 620: Done, and Delete at about x 538 (the small
+    # pill's text is too faint to find by OCR next to Done).
     sleep 1
     tap 605 142
     now cmds5
-    read -r bx by < <(at 380 196)
-    read -r gx gy _ < <(img find cmds5 "$bx" "$by" "$(scaled 248)" "$(scaled 90)" Delete)
-    [ -z "${gy:-}" ] && [ -n "${OUT:-}" ] && cp "$tmp/cmds5.png" "$OUT/delete-failed.png"
-    if [ -n "${gy:-}" ]; then
-        click "$gx" "$gy"
-        sleep 0.8
-        click "$gx" "$gy"
-        filecheck "delete" C '"## Echo 2" not in t and "## List files" in t and "## Hand x" in t'
-    else
-        fail "delete" "no Delete button"
-    fi
+    tap 538 244
+    tap 538 244
+    filecheck "delete" C '"## Echo 2" not in t and "## List files" in t and "## Hand x" in t'
+    if [ $failed = 1 ] && [ -n "${OUT:-}" ]; then now cmds6; cp "$tmp/cmds5.png" "$tmp/cmds6.png" "$OUT/"; fi
     r 'Q toggle notes' > /dev/null
     sleep 1
 fi
