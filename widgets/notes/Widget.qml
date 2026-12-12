@@ -69,9 +69,11 @@ Tile {
         width: 7
         height: 7
         radius: 4
-        color: Theme.accent
+        // red while a note couldn't be saved, so a failed save after the dropdown closed shows on the tile
+        readonly property bool failed: !!w.core && w.core.store.error === "Couldn't save"
+        color: failed ? Theme.bad : Theme.accent
         anchors { right: parent.right; top: parent.top; margins: 9 }
-        visible: !!w.core && w.core.store.openTodos > 0
+        visible: failed || (!!w.core && w.core.store.openTodos > 0)
     }
 
     Popover {
