@@ -4,7 +4,7 @@
   lists.py add <kind> <file>     stdin {"item"}              -> {"ok"}
   lists.py update <kind> <file>  stdin {"raw", "at", "item"} -> {"ok"}
   lists.py delete <kind> <file>  stdin {"raw", "at"}         -> {"ok"}
-  lists.py stage                 stdin {"command", "terminal"} -> {"ok", "argv"}   see "The Terminal button" below
+  lists.py stage                 stdin {"command", "terminal"} -> {"ok", "argv"}   see cmd_stage
 Errors: {"ok": false, "error": "usage" | "not-a-file" | "not-utf8" | "too-big" | "io" | "changed" | "read-only" |
 "bad-item" | "no-terminal"}.
 
@@ -532,6 +532,57 @@ def cmd_edit(op, kind, path):
     out({"ok": True})
 
 
+# ---------------------------------------------------------------- the Terminal button
+
+RC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "term-rc.sh")
+# a program, and what goes before the command it should run
+TERMINALS = (("xdg-terminal-exec", []), ("ghostty", ["-e"]), ("kitty", []), ("foot", []), ("alacritty", ["-e"]),
+             ("wezterm", ["start", "--"]), ("konsole", ["-e"]), ("gnome-terminal", ["--"]), ("xterm", ["-e"]))
+STAGE_AGE = 60
+
+
+def terminal_prefix(option):
+    """The words that start a terminal running a command: the option's, or the first terminal installed; else None."""
+    try:
+        words = shlex.split(option)
+    except ValueError:
+        return None
+    if words:
+        return words if shutil.which(words[0]) else None
+    return next(([prog] + rest for prog, rest in TERMINALS if shutil.which(prog)), None)
+
+
+def cmd_stage():
+    """The Terminal button: the command goes into a new 0600 file in a 0700 folder under the runtime dir, and the argv
+    to launch names only that file; term-rc.sh reads it, removes it and types the command in. Files a launch that never
+    started left behind go after STAGE_AGE seconds, at the next stage."""
+    req = stdin_json()
+    command = req.get("command")
+    if not isinstance(command, str) or not command.strip():
+        raise Fail("bad-item")
+    prefix = terminal_prefix(str(req.get("terminal") or ""))
+    if prefix is None:
+        raise Fail("no-terminal")
+    d = os.path.join(runtime_dir(), "quickdock", "commands")
+    private_dir(d)
+    now = time.time()
+    try:
+        for name in os.listdir(d):
+            p = os.path.join(d, name)
+            try:
+                st = os.lstat(p)
+                if stat.S_ISREG(st.st_mode) and now - st.st_mtime > STAGE_AGE:
+                    os.unlink(p)
+            except OSError:
+                pass
+        fd, path = tempfile.mkstemp(dir=d, prefix="cmd-")
+        with os.fdopen(fd, "wb") as f:
+            f.write(command.encode("utf-8"))
+    except OSError:
+        raise Fail("io")
+    out({"ok": True, "argv": prefix + ["bash", "--rcfile", RC, "-i", "-s", path]})
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv):
@@ -540,6 +591,8 @@ def main(argv):
             cmd_read(argv[1], os.path.abspath(argv[2]))
         if len(argv) == 3 and argv[0] in ("add", "update", "delete") and argv[1] in KINDS:
             cmd_edit(argv[0], argv[1], os.path.abspath(argv[2]))
+        if argv == ["stage"]:
+            cmd_stage()
         out({"ok": False, "error": "usage"})
     except Fail as e:
         out({"ok": False, "error": e.error})
