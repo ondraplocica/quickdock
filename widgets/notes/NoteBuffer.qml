@@ -314,13 +314,15 @@ Item {
             return e.key;
         }
 
-        // A held text into a pending file if the pending folder takes it; either way a helper run follows. Not while
+        // A held text into a pending file if the pending folder takes it, else into runtimeDir (tmpfs): the text must
+        // be on disk before a restart's SIGTERM, which skips onDestruction. Either way a helper run follows. Not while
         // a commit-stdin run for the note is on its way: the text follows that run the same way, so a commit by
         // someone else can't write it before the older one.
         function put(e) {
             e.big = d.tooBig(e.text);
             e.again = !e.big;
-            if (!e.big && !e.sending && d.stash(e, buf.pendingDir)) {
+            if (!e.big && !e.sending && (d.stash(e, buf.pendingDir)
+                                         || (buf.runtimeDir !== "" && d.stash(e, buf.runtimeDir)))) {
                 e.held = false;
                 e.serial = ++d.serial;
                 if (e.key === d.key) d.base = Qt.md5(e.text);
@@ -480,8 +482,10 @@ Item {
             });
         }
 
-        // text is in the note now: the open note is no longer dirty if it still holds it
+        // text is in the note now: the open note is no longer dirty if it still holds it. Before the first read, the
+        // text a failed commit on open handed back (d.opened) is in the note too, or older than what is.
         function landed(key, text) {
+            if (key === d.key) d.opened = null;
             if (key !== d.key || d.path === "" || !d.loaded) return;
             d.existed = true;
             d.lost = false;

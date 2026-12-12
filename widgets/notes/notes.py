@@ -9,7 +9,7 @@
   notes.py import <folder> <oldfile>                 -> {"ok", "imported": bool}   the old single notes file -> Scratch.md,
                                                         only while the folder has no notes and no .trash, and the old
                                                         file has text
-  notes.py conflict <folder>   stdin {"title"}       -> {"ok", "title"}   copies the file on disk to
+  notes.py conflict <folder>   stdin {"title"}       -> {"ok", "title"}   (tests only) copies the file on disk to
                                                         "<title> (conflict YYYY-MM-DD HHMM).md" and returns that title
   notes.py read <folder>       stdin {"title"}       -> {"ok", "text", "hash", "readonly"}   hash: md5 hex of the
                                                         file's bytes; readonly: no write permission. "not-a-note" for a
@@ -52,16 +52,16 @@ holding the old key's lock, first records where the note goes in <old key>.moved
 typed) it makes the new title as an empty note instead: "created". A new title that cleans to the old one moves nothing:
 the empty note is made under it, with no record. The new title is made safe and unique, and is none of "taken" (the
 titles the dock's other buffers hold, also ones not written yet). The move never replaces a file: it links the note
-under the new title and then removes the old name, and if something took the new title meanwhile (a commit of that
-note, which holds another lock), it picks the next free title, records it, and tries again. Every commit of the old key, holding its lock, first sends that pause's
-saves on to the new title (same seq and base; a null base becomes the empty note's hash when "created") once the rename
-has happened: it made the note, or the file under the old title, if any, isn't the one it moved (a new note may have
-that title now). A commit of one key then commits the new key too; a commit of all keys first sends on for every key
-with a record, then commits them all, so each note's saves go in by seq, those sent on among them. Once the buffer has
-moved along, the store runs settle, which sends them on the same way and removes the records; until settle succeeds the
-store keeps the buffer paused and runs it again. So a save recorded under the old title never brings the old file back,
-also after a SIGTERM in between: the next start's commit sends it on. A record left by a SIGTERM stays, harmless: no
-later save carries its pause. If the move fails, the records are removed.
+under the new title and then removes the old name, and if something took the new title meanwhile (a commit of that note,
+which holds another lock), it picks the next free title, records it, and tries again. Every commit of the old key,
+holding its lock, first sends that pause's saves on to the new title (same seq and base; a null base becomes the empty
+note's hash when "created") once the rename has happened: it made the note, or the file under the old title, if any,
+isn't the one it moved (a new note may have that title now). A commit of one key then commits the new key too; a commit
+of all keys first sends on for every key with a record, then commits them all, so each note's saves go in by seq, those
+sent on among them. Once the buffer has moved along, the store runs settle, which sends them on the same way and removes
+the records; until settle succeeds the store keeps the buffer paused and runs it again. So a save recorded under the old
+title never brings the old file back, also after a SIGTERM in between: the next start's commit sends it on. A record
+left by a SIGTERM stays, harmless: no later save carries its pause. If the move fails, the records are removed.
 A note is {"title", "mtime": unix seconds, "open": unticked checkboxes, "snippet": <= 80 characters}: the first non-blank
 line without leading #s, or for search the text around the first match. Lists are newest first.
 Notes are the regular *.md files directly in the folder with UTF-8 names. Hidden files, subfolders and symlinks don't
@@ -69,7 +69,7 @@ count: a synced folder could hold a link to a private file. Paths must be absolu
 stdin is one JSON line. Failure: {"ok": false, "error": "bad-input" | "missing" | "not-a-note" | "not-utf8" | "too-big"
 | "read-only" | "io"}.
 Anytype, through the local API of the running app (see the spec's Constraints for what it returns):
-  notes.py at-status                                  -> {"ok", "state": "ok" | "no-key" | "not-running" | "bad-key"}
+  notes.py at-status     (tests only)                 -> {"ok", "state": "ok" | "no-key" | "not-running" | "bad-key"}
   notes.py at-spaces                                  -> {"ok", "spaces": [{"id", "name"}]}
   notes.py at-search   stdin {"query"}                -> {"ok", "results": [{"id", "space", "name", "type", "snippet"}]}
                                                          all spaces, newest change first, at most 20; no archived pages

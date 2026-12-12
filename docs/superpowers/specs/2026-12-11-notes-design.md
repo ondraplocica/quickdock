@@ -180,7 +180,7 @@ editor.
   the cursor's line.
 - Enter at the end of a list item starts the next one (`- `, `- [ ] `, `1. `); Enter on an empty item ends the list.
 - Code blocks: a Copy button at the right end of each opening ```` ``` ```` line copies the block's text with
-  `Dock.launch(["wl-copy", text])`; its label reads "Copied" for a moment.
+  `wl-copy`, the text on its stdin (never in argv); its label reads "Copied" for a moment.
 - Ctrl+click on a URL opens it with `Dock.launch(["xdg-open", url])`.
 - Undo and redo are the `TextEdit`'s own.
 

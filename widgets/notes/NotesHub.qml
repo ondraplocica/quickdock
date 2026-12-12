@@ -10,17 +10,20 @@ import Quickshell
 // window and the open notes then stay as they were.
 Singleton {
     id: hub
-    // instanceId -> { core, users }
-    property var cores: ({})
+    // instanceId -> { core, users }; a Map: Qt 6.10's JS engine crashes on an object whose keys come and go often
+    readonly property var cores: new Map()
 
     function acquire(id: string): NotesCore {
-        let e = hub.cores[id];
-        if (!e) e = hub.cores[id] = { core: coreComp.createObject(holder, { instanceId: id }), users: 0 };
+        let e = hub.cores.get(id);
+        if (!e) {
+            e = { core: coreComp.createObject(holder, { instanceId: id }), users: 0 };
+            hub.cores.set(id, e);
+        }
         e.users++;
         return e.core;
     }
     function release(id: string) {
-        const e = hub.cores[id];
+        const e = hub.cores.get(id);
         if (!e || --e.users > 0) return;
         e.core.flush();
         dropTimer.restart();
@@ -31,10 +34,9 @@ Singleton {
         id: dropTimer
         interval: 1000
         onTriggered: {
-            for (const id of Object.keys(hub.cores)) {
-                const e = hub.cores[id];
+            for (const [id, e] of Array.from(hub.cores.entries())) {
                 if (e.users > 0) continue;
-                delete hub.cores[id];
+                hub.cores.delete(id);
                 e.core.flush();
                 e.core.destroy();
             }

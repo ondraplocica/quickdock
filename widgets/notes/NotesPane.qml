@@ -78,9 +78,12 @@ Item {
         return items.concat(head, store.anytype.map(r => Object.assign({ kind: "page" }, r)));
     }
     readonly property bool pinned: !!store && Array.prototype.indexOf.call(store.pinned || [], title) >= 0
-    // a note that couldn't be saved comes first
-    readonly property string error: buffer && buffer.error !== "" ? buffer.error
-        : store && store.error !== "" ? store.error : d.pageError
+    // a note that couldn't be saved comes first, from this view's buffer or from another one (the store)
+    readonly property string error: {
+        const b = buffer ? buffer.error : "", s = store ? store.error : "";
+        if (b === "Couldn't save" || s === "Couldn't save") return "Couldn't save";
+        return b || s || d.pageError;
+    }
     // a dropdown showing glass: lighter fills (WRITING_WIDGETS.md, "What you get for free")
     readonly property color fill: !!QsWindow.window && QsWindow.window.glassShown === true ? Theme.glassFill : Theme.tileFill
 
