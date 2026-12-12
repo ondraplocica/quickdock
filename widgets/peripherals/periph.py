@@ -11,6 +11,7 @@ def sh(cmd, timeout=20):
     try: return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
     except Exception: return ""
 def clean(n): return re.sub(r"\b(\w+) \1\b", r"\1", n).strip()
+def valid_name(n): return isinstance(n, str) and bool(n.strip()) and n.isprintable()
 def norm_state(s):
     s = (s or "").lower().replace("fully-charged", "full").replace("fully charged", "full").replace("pending-charge", "charging")
     for k in ("discharging", "charging", "full"):        # "discharging" must win: it contains "charging"
@@ -58,7 +59,8 @@ def _load_cache(d):
         st = os.lstat(f)
         if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_size > 65536: return {}
         data = json.load(open(f))
-        return data if isinstance(data, dict) else {}
+        # drops entries saved under a garbage name (a battery reply read as a name, before SWID moved off 0x0B)
+        return {k: v for k, v in data.items() if k == "_meta" or valid_name(k)} if isinstance(data, dict) else {}
     except (OSError, ValueError): return {}
 
 def _save_cache(d, data):
@@ -154,7 +156,11 @@ def wired_keychron(have):
 # Logitech batteries straight from the receiver over HID++ (the kernel has no driver for Bolt receivers, so upower
 # never sees them). Read-only requests with our own software id: no second Solaar process, no config rewrite.
 
-SWID = 0x0B   # our software id: replies are matched on it, so traffic for Solaar (or from it) is skipped
+# Our software id: replies are matched on it, so traffic for other HID++ clients (or from them) is skipped.
+# Solaar >= 1.1.20 always uses 0x0B (base.py SOLAAR_SOFTWARE_ID, which also lists 0x07 OpenRGB, 0x0A LGSTrayEx,
+# 0x0D G HUB, 0x0F firmware). Sharing 0x0B made each side take the other's replies: a battery reply read as the
+# device name gave ghost devices that mirrored the mouse's reading.
+SWID = 0x0C
 KINDS = {0: "keyboard", 2: "numpad", 3: "mouse", 4: "touchpad", 5: "trackball", 8: "headset"}
 
 def hidpp_nodes():
@@ -197,17 +203,19 @@ class Dev:
             part = self.call(f, 1, bytes([len(s)]))
             if not part: break
             s += part[: n - len(s)]
+        name = s.decode("utf-8", "replace").strip("\0 ")
+        if not valid_name(name): return None                          # someone else's reply, not a name
         k = self.call(f, 2)
-        return s.decode("utf-8", "replace").strip("\0 "), KINDS.get(k[0], "device") if k else "device"
+        return name, KINDS.get(k[0], "device") if k else "device"
     def battery(self):
         f = self.feature(0x1004)                                       # UNIFIED_BATTERY
         if f is not None:
             r = self.call(f, 1)
-            if r: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
+            if r and r[0] <= 100: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
         f = self.feature(0x1000)                                       # BATTERY_STATUS
         if f is not None:
             r = self.call(f, 0)
-            if r and r[0]: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
+            if r and 0 < r[0] <= 100: return r[0], {0: "discharging", 1: "charging", 2: "charging", 3: "full"}.get(r[2], "unknown")
         return None
 
 def hidpp_devices():
