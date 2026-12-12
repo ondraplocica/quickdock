@@ -47,9 +47,12 @@ notes app that lives in the dock. The dock should also reach notes kept in Anyty
   a `Loader`. Without it the editor shows plain text and everything else works.
 - Anytype local API, checked against Anytype 0.57.7 in the test VM (Task 7). Reference:
   https://developers.anytype.io/docs/reference/2025-11-08/anytype-api
-  - Base `http://localhost:31009`; send `Anytype-Version: 2025-11-08` and `Authorization: Bearer <key>`. It answers
-    only while the app runs; closing the app's window doesn't stop it. With the app stopped, the connection is refused
-    at once.
+  - Base `http://127.0.0.1:31009`: the app listens on that IPv4 address only, so the dock names it rather than
+    `localhost`, and the key never goes where a resolver points. Send `Anytype-Version: 2025-11-08` and
+    `Authorization: Bearer <key>`. It answers only while the app runs; closing the app's window doesn't stop it. With
+    the app stopped, the connection is refused at once.
+  - Ids: a space id is a CID, a dot and a short suffix (`bafyrei<…>.<suffix>`); an object id is a CID. Both are
+    letters and digits; the helper refuses any id that isn't `[A-Za-z0-9._-]{1,200}`.
   - Version: the app speaks `2025-11-08` and names it in the `Anytype-Version` response header. It refuses no version:
     an unknown, older or missing request header still gets 200 and the same shapes.
   - Key: `/v1` takes only a key with read and write access to all spaces. A key limited to some spaces, or to reading,

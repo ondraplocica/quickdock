@@ -74,7 +74,8 @@ Anytype, through the local API of the running app (see the spec's Constraints fo
   notes.py at-search   stdin {"query"}                -> {"ok", "results": [{"id", "space", "name", "type", "snippet"}]}
                                                          all spaces, newest change first, at most 20; no archived pages
   notes.py at-get      stdin {"space", "id"}          -> {"ok", "name", "markdown"}   the spaces Anytype puts at the end
-                                                         of every line removed; the title isn't in the Markdown
+                                                         of every line removed; the title isn't in the Markdown;
+                                                         "too-big" over 2 MB
   notes.py at-create   stdin {"space", "name", "body"} -> {"ok", "id"}   a new page (type "page"); Anytype shows the
                                                          name as its title, so a first line "# <name>" (and the blank
                                                          lines after it) is left out of the body
@@ -84,7 +85,7 @@ output or an error. The helper only reads and creates; it never sends PATCH or D
 QUICKDOCK_ANYTYPE_TIMEOUT change the address and the 5 s timeout, for tests. Failure: {"ok": false, "error": "no-key" |
 "not-running" (nothing listens) | "bad-key" (401; or 403: a key without read and write on all spaces) | "rate-limit"
 (429: creates only) | "timeout" | "http-<code>" (an unknown object gets 500, not 404) | "bad-answer" | "io" |
-"bad-input"}.
+"too-big" | "bad-input" (also for a space or object id that isn't letters, digits, ".", "_" and "-")}.
 """
 import codecs, errno, fcntl, hashlib, io, json, os, re, shutil, stat, sys, tempfile, time, unicodedata
 from typing import NoReturn, TypeGuard
@@ -909,12 +910,13 @@ def _sent(key):
     return seq, save
 
 
-AT_URL = "http://localhost:31009"
+AT_URL = "http://127.0.0.1:31009"    # where Anytype listens; not "localhost", which a resolver could point elsewhere
 AT_VERSION = "2025-11-08"
 AT_TIMEOUT = 5.0
 AT_LIMIT = 16 * 1024 * 1024       # the most of an answer the helper reads
 AT_KEY = re.compile(r"[\x21-\x7e]+")  # what a header can carry as is
 AT_SORT = {"property_key": "last_modified_date", "direction": "desc"}
+AT_ID = re.compile(r"[A-Za-z0-9._-]{1,200}")  # what an Anytype id is made of
 
 
 class AtError(Exception):
@@ -998,11 +1000,11 @@ def _str(v):
 
 
 def _seg(*ids):
-    """Anytype ids as path segments: each escaped, so it can never be more of the path."""
-    from urllib.parse import quote
-    if any(not isinstance(i, str) or not i or i in (".", "..") or len(i) > 400 for i in ids):
+    """Anytype ids as path segments. An id that isn't AT_ID, or is "." or "..", is refused: none can be more of the
+    path than one segment, and none needs escaping."""
+    if any(not isinstance(i, str) or not AT_ID.fullmatch(i) or i in (".", "..") for i in ids):
         fail("bad-input")
-    return [quote(i, safe="") for i in ids]
+    return ids
 
 
 def _list(j, key):
@@ -1047,8 +1049,10 @@ def cmd_at_get():
     o = _at("GET", "/v1/spaces/%s/objects/%s" % (space, oid)).get("object")
     if not isinstance(o, dict) or not isinstance(o.get("markdown"), str):
         raise AtError("bad-answer")
-    out({"ok": True, "name": _str(o.get("name")),
-         "markdown": "\n".join(line.rstrip(" ") for line in o["markdown"].split("\n"))})
+    md = "\n".join(line.rstrip(" ") for line in o["markdown"].split("\n"))
+    if len(md.encode("utf-8", "replace")) > READ_MAX:
+        raise AtError("too-big")               # the same limit as a note on disk: more would stall the editor
+    out({"ok": True, "name": _str(o.get("name")), "markdown": md})
 
 
 def cmd_at_create():
@@ -1058,7 +1062,7 @@ def cmd_at_create():
     if not isinstance(name, str) or not isinstance(body, str):
         fail("bad-input")
     lines = body.split("\n")
-    m = re.fullmatch(r"#[ \t]+(.*?)[ \t]*", lines[0])
+    m = re.fullmatch(r"#[ \t]+(.*?)[ \t\r]*", lines[0])
     if m and m.group(1) == name.strip():
         lines.pop(0)
         while lines and not lines[0].strip():
