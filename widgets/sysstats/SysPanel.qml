@@ -4,7 +4,8 @@ import "../../core"
 import "sysstats.js" as S
 
 // The sysstats dropdown: RAM and swap bars, 5 minutes of CPU and RAM, and the apps that use the most memory or CPU,
-// with Lower / Restore and Close. A view of `host` (Widget.qml), which holds the figures and runs the actions.
+// with Lower / Restore and Close, then Other (everything the rows on show don't hold). A view of `host` (Widget.qml),
+// which holds the figures and the rows and runs the actions.
 Item {
     id: pane
     property var host
@@ -14,40 +15,45 @@ Item {
     readonly property var parts: S.breakdown(m)
     readonly property bool hasSwap: m.swapTotal > 0
     readonly property int maxRows: 8
-    readonly property var rows: merged(host.apps).sort((a, b) => sortBy === "cpu" ? b.cpu - a.cpu || b.ram - a.ram
-                                                                                     : b.ram - a.ram).slice(0, maxRows)
     readonly property int rowH: 40
     readonly property int buttonsW: 132      // Restore + Close?, or an error; the columns before it line up
     implicitHeight: col.implicitHeight + 32
 
-    function gbKb(kb) { return (kb / 1048576).toFixed(1); }
-    // rows whose names lead to one desktop entry show as one; the actions go to every part that allows them
-    function merged(apps) {
-        const out = [], at = {};
-        for (const a of apps) {
-            const e = host.entryFor(a), key = e && e.id ? e.id : "unit:" + a.id;
-            if (at[key] === undefined) {
-                at[key] = out.length;
-                out.push({ id: a.id, name: host.appName(a), icon: host.appIcon(a), ram: a.ram, cpu: a.cpu, parts: [a] });
-            } else {
-                const r = out[at[key]];
-                r.ram += a.ram;
-                r.cpu += a.cpu;
-                r.parts.push(a);
+    // The rows on show live in a ListModel that is updated in place, so a click never lands on a delegate that a
+    // refresh replaced. While the pointer is on the list (or a Close is armed) their order holds: figures change,
+    // a row that went goes, and nothing moves under the pointer.
+    readonly property var sorted: host.rows.slice().sort((a, b) => sortBy === "cpu" ? b.cpu - a.cpu || b.ram - a.ram
+                                                                                     : b.ram - a.ram)
+    readonly property bool holding: listHover.hovered || host.armed !== ""
+    property var byKey: ({})                 // key -> the host's row (parts, for the buttons)
+    property real shownRam: 0
+    readonly property real otherRam: host.otherRam + host.rows.reduce((a, r) => a + r.ram, 0) - shownRam
+    ListModel { id: rowModel }
+    onSortedChanged: sync()
+    onHoldingChanged: if (!holding) sync()
+    Component.onCompleted: sync()
+    function sync() {
+        const next = sorted.slice(0, maxRows), map = {};
+        let order = next;
+        if (holding) {
+            order = [];
+            for (let i = 0; i < rowModel.count; i++) {
+                const k = rowModel.get(i).key, r = sorted.find(x => x.key === k);
+                if (r) order.push(r);
             }
+            for (const r of next) if (order.length < maxRows && !order.some(x => x.key === r.key)) order.push(r);
         }
-        return out;
+        for (const r of order) map[r.key] = r;
+        byKey = map;
+        for (let i = 0; i < order.length; i++) {
+            const v = { key: order[i].key, name: order[i].name, icon: order[i].icon, ram: order[i].ram, cpu: order[i].cpu };
+            if (i < rowModel.count) rowModel.set(i, v); else rowModel.append(v);
+        }
+        if (rowModel.count > order.length) rowModel.remove(order.length, rowModel.count - order.length);
+        shownRam = order.reduce((a, r) => a + r.ram, 0);
     }
-    function scopesOf(row, flag) {
-        return [].concat(...row.parts.filter(p => p[flag]).map(p => p.scopes));
-    }
-    function canClose(row) { return row.parts.some(p => p.close); }
-    function isLowered(row) { return row.parts.some(p => p.lowered); }
-    function canLower(row) { return row.parts.some(p => p.lower) || isLowered(row); }
-    function asApp(row, flag) {
-        return { id: row.id, scopes: scopesOf(row, flag), close: canClose(row), lower: row.parts.some(p => p.lower),
-                 lowered: isLowered(row) };
-    }
+
+    function gbKb(kb) { return (kb / 1048576).toFixed(1); }
 
     component Bar: Item {
         id: bar
@@ -148,47 +154,57 @@ Item {
             onPicked: v => pane.sortBy = v }
         Item { visible: host.appsError !== ""; width: parent.width; height: visible ? pane.rowH : 0
             Figure { anchors.verticalCenter: parent.verticalCenter; text: host.appsError; color: Theme.bad } }
-        Repeater {
-            model: host.appsError === "" ? pane.rows : []
-            delegate: Item {
-                id: r
-                required property var modelData
-                width: col.width; height: pane.rowH
-                readonly property bool armed: host.armed === modelData.id
-                readonly property bool closing: !!host.closing[modelData.id]
-                readonly property string err: host.errors[modelData.id] || ""
-                HoverHandler { id: hov; onHoveredChanged: if (!hovered && r.armed) host.armed = "" }
-                Rectangle { anchors.fill: parent; radius: 10; color: hov.hovered ? Theme.tileFillHover : "transparent" }
-                Image { id: ic; x: 6; anchors.verticalCenter: parent.verticalCenter; width: 22; height: 22
-                    sourceSize: Qt.size(44, 44); smooth: true; mipmap: true
-                    source: r.modelData.icon ? Quickshell.iconPath(r.modelData.icon, true) : ""
-                    visible: status === Image.Ready }
-                Icon { x: 7; anchors.verticalCenter: parent.verticalCenter; visible: !ic.visible; name: "apps"; size: 20; color: Theme.textDim }
-                Dim { id: cpuCol; width: 34; anchors { right: parent.right; rightMargin: pane.buttonsW + 6
-                        verticalCenter: parent.verticalCenter }
-                    horizontalAlignment: Text.AlignRight; text: Math.round(r.modelData.cpu) + "%" }
-                Figure { id: ramCol; width: 52; anchors { right: cpuCol.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
-                    horizontalAlignment: Text.AlignRight; text: host.gb(r.modelData.ram) + " GB" }
-                Figure { anchors { left: parent.left; leftMargin: 36; right: ramCol.left; rightMargin: 8
-                        verticalCenter: parent.verticalCenter }
-                    elide: Text.ElideRight; text: r.modelData.name; font.pixelSize: 13 }
-                Row {
-                    anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
-                    spacing: 4
-                    Dim { visible: r.err !== ""; anchors.verticalCenter: parent.verticalCenter; text: r.err; color: Theme.bad }
-                    PillButton { small: true; visible: r.err === "" && pane.canLower(r.modelData)
-                        text: pane.isLowered(r.modelData) ? "Restore" : "Lower"
-                        onClicked: host.lowerOrRestore(pane.asApp(r.modelData, pane.isLowered(r.modelData) ? "lowered" : "lower")) }
-                    PillButton { small: true; visible: r.err === "" && pane.canClose(r.modelData); danger: r.armed
-                        enabled: !r.closing
-                        text: r.armed || r.closing ? "Close?" : "Close"
-                        onClicked: host.pressClose(pane.asApp(r.modelData, "close")) }
+        Column {
+            width: parent.width
+            visible: host.appsError === ""
+            HoverHandler { id: listHover }
+            Repeater {
+                model: rowModel
+                delegate: Item {
+                    id: r
+                    required property string key
+                    required property string name
+                    required property string icon
+                    required property real ram
+                    required property real cpu
+                    readonly property var row: pane.byKey[key]
+                    width: col.width; height: pane.rowH
+                    readonly property bool armed: host.armed === key
+                    readonly property bool closing: !!host.closing[key]
+                    readonly property string err: host.errors[key] ? host.errors[key].text : ""
+                    HoverHandler { id: hov; onHoveredChanged: if (!hovered && r.armed) host.armed = "" }
+                    Rectangle { anchors.fill: parent; radius: 10; color: hov.hovered ? Theme.tileFillHover : "transparent" }
+                    Image { id: ic; x: 6; anchors.verticalCenter: parent.verticalCenter; width: 22; height: 22
+                        sourceSize: Qt.size(44, 44); smooth: true; mipmap: true
+                        source: r.icon ? Quickshell.iconPath(r.icon, true) : ""
+                        visible: status === Image.Ready }
+                    Icon { x: 7; anchors.verticalCenter: parent.verticalCenter; visible: !ic.visible; name: "apps"; size: 20; color: Theme.textDim }
+                    Dim { id: cpuCol; width: 34; anchors { right: parent.right; rightMargin: pane.buttonsW + 6
+                            verticalCenter: parent.verticalCenter }
+                        horizontalAlignment: Text.AlignRight; text: Math.round(r.cpu) + "%" }
+                    Figure { id: ramCol; width: 52; anchors { right: cpuCol.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+                        horizontalAlignment: Text.AlignRight; text: host.gb(r.ram) + " GB" }
+                    Figure { anchors { left: parent.left; leftMargin: 36; right: ramCol.left; rightMargin: 8
+                            verticalCenter: parent.verticalCenter }
+                        elide: Text.ElideRight; text: r.name; font.pixelSize: 13 }
+                    Row {
+                        anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+                        spacing: 4
+                        Dim { visible: r.err !== ""; anchors.verticalCenter: parent.verticalCenter; text: r.err; color: Theme.bad }
+                        PillButton { small: true; visible: r.err === "" && !!r.row && host.canLower(r.row)
+                            text: r.row && host.isLowered(r.row) ? "Restore" : "Lower"
+                            onClicked: host.lowerOrRestore(r.row) }
+                        PillButton { small: true; visible: r.err === "" && !!r.row && host.canClose(r.row); danger: r.armed
+                            enabled: !r.closing
+                            text: r.armed || r.closing ? "Close?" : "Close"
+                            onClicked: host.pressClose(r.row) }
+                    }
                 }
             }
         }
         Item { visible: host.appsError === ""; width: parent.width; height: visible ? 28 : 0
             Dim { x: 36; anchors.verticalCenter: parent.verticalCenter; text: "Other"; font.pixelSize: 13 }
             Figure { width: 52; anchors { right: parent.right; rightMargin: pane.buttonsW + 46; verticalCenter: parent.verticalCenter }
-                horizontalAlignment: Text.AlignRight; text: host.gb(host.otherRam) + " GB"; color: Theme.textDim } }
+                horizontalAlignment: Text.AlignRight; text: host.gb(Math.max(0, pane.otherRam)) + " GB"; color: Theme.textDim } }
     }
 }

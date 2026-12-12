@@ -72,9 +72,12 @@ Other              4.2 GB
 - **History:** CPU and RAM over the last 5 minutes (200 samples at 1.5 s), kept by the tile all the time; the existing
   sparkline uses the last 30 of them.
 - **List:**
-  - One row per app, sorted by memory or by CPU (`Segmented`: `Memory` / `CPU`). Up to 8 rows, then `Other`.
+  - One row per app, sorted by memory or by CPU (`Segmented`: `Memory` / `CPU`). Up to 8 rows, then `Other`, which
+    holds everything the rows on show don't.
   - Each row: icon and name, RAM, CPU %, and the buttons.
-  - The list refreshes every 2 s while the dropdown is open.
+  - The list refreshes every 2 s while the dropdown is open. While the pointer is on the list, or a Close is armed,
+    the rows keep their order: the figures change, but nothing moves under the pointer (my call, from the branch
+    review). CPU % is the share since the last refresh; a reading older than 10 s counts as none.
 - **Close:** the first click turns the button into `Close?`; a second click within 3 s asks the app to quit. Moving
   away resets it. The button stays disabled until the row goes away. An app that ignores the request is killed by
   systemd after its stop timeout (45 s for scopes).
@@ -157,13 +160,19 @@ and uses cgroups only to name them and to act on them.
 
 ### Names and units
 
-- `app-<id>-<n>.scope` and `app-flatpak-<id>-<n>.scope`: `<id>` is a desktop-entry id. Look it up for the name and
-  icon (in QML, `DesktopEntries.byId`); fall back to the id.
+- `app[-<launcher>]-<id>-<random>.scope` (systemd's naming for desktop apps: `app-org.gnome.Nautilus-4242.scope`,
+  `app-flatpak-<id>-<n>.scope`, `app-Hyprland-firefox-a1b2c3d4.scope`): `<id>` is a desktop-entry id, with `-`
+  escaped as `\x2d`, so a bare `-` before it ends a launcher. Look it up for the name and icon (in QML,
+  `DesktopEntries.byId`); fall back to the id.
 - `run-*.scope`: started by `Dock.launch`. Name = the desktop entry whose `Exec` program matches the program in the
   unit's `Description` (`[systemd-run] /path/to/program`, from `systemctl --user show -p Description`), else the
-  program's base name.
+  program's base name. Only when exactly one entry starts with that program, and never for a shell, an interpreter or
+  a launcher (`sh`, `python3`, `env`, `xdg-open`, `flatpak`, ...): a wrong match would merge two apps into one row,
+  and one Close would stop both (my call, from the branch review).
 - `app-<name>.slice`: a launcher's own slice holding several scopes. Name = `<name>`, or a desktop entry of that id.
 - `*.service`: user services, listed by unit name.
+- The dock's own unit, and the units of the dock's parent processes (a dock started from a terminal), get no buttons
+  and are refused by every action (my call, from the branch review).
 - `close` is true when the row has at least one transient `app-*` or `run-*` scope. `lower` is true when it has such
   a scope and none of them has a CPUWeight set by someone else.
 
@@ -172,10 +181,13 @@ and uses cgroups only to name them and to act on them.
 - `close <id>`: `systemctl --user stop --no-block -- <unit>` for each transient `app-*` / `run-*` scope of the row.
   systemd sends SIGTERM to every process in them and SIGKILL after the stop timeout. A Chromium or Electron main
   process takes its renderers with it, wherever they live. Services, slices and session scopes are never stopped.
+  Everything in the scope ends, also a daemon started from that app (a tmux server or `emacs --daemon` started in a
+  terminal), which closing its window would leave running.
 - `lower <id>`: `systemctl --user set-property --runtime -- <scope> CPUWeight=10` on each of the row's transient
   scopes, and record the scopes in `$XDG_RUNTIME_DIR/quickdock/sysstats-lowered.json`. Transient units keep runtime
   drop-ins under `/run/user/<uid>/systemd/transient/`, which go away with the unit, so nothing outlives the app.
-- `restore <id>`: `CPUWeight=` (back to the default) on the recorded scopes, and drop the record.
+- `restore <id>`: `CPUWeight=` (back to the default) on the recorded scopes, and drop the record. A row's other
+  scopes (a second instance started after Lower) are skipped; it is refused only if the record lists none of them.
 - `lowered` is true when the record lists one of the row's scopes and that scope still exists.
 - Renderers that live outside the app's scope (in a session scope) aren't slowed by Lower. Changing their nice value
   can't be undone without privileges, so the dock doesn't.

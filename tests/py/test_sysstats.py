@@ -170,6 +170,16 @@ class Apps(Fake):
         row = self.rows()["app-flatpak-app.example.Browser-123.scope"]
         self.assertEqual((row["desktop"], row["name"]), ("app.example.Browser", "Browser"))
 
+    def test_launcher_prefixes_and_random_suffixes(self):
+        # app[-<launcher>]-<id>-<random>.scope: the launcher goes, the random part need not be a number
+        self.add(96, self.unit("app-Hyprland-firefox-a1b2c3d4.scope"), anon=5)
+        self.add(97, self.unit("app-gnome-org.gnome.Nautilus-4242.scope"), anon=5)
+        rows = self.rows()
+        r = rows["app-Hyprland-firefox-a1b2c3d4.scope"]
+        self.assertEqual((r["desktop"], r["name"], r["close"], r["lower"]), ("firefox", "firefox", True, True))
+        self.assertEqual(rows["app-gnome-org.gnome.Nautilus-4242.scope"]["desktop"], "org.gnome.Nautilus")
+        self.assertEqual(self.helper("close", "--", "app-Hyprland-firefox-a1b2c3d4.scope"), {"ok": True})
+
     def test_escaped_unit_names(self):
         self.add(95, self.unit("app-my\\x2dtool-12.scope"), anon=5)
         self.assertEqual(self.rows()["app-my\\x2dtool-12.scope"]["desktop"], "my-tool")
@@ -187,6 +197,18 @@ class Apps(Fake):
         self.add(110, u, anon=5)
         row = self.rows("--self", u)["app-ghostty-9.scope"]
         self.assertEqual((row["close"], row["lower"]), (False, False))
+
+    def test_the_dock_parents_count_as_self(self):
+        # a dock started from a terminal: Close on the terminal would end the dock too. The helper's parent is the
+        # dock (here: this test process).
+        term, shell = self.unit("app-com.example.Term-5.scope"), self.unit("app-com.example.Term-6.scope")
+        self.add(4000, term, anon=50)
+        self.add(os.getpid(), shell, ppid=4000, anon=5)
+        row = self.rows()["app-com.example.Term-5.scope"]
+        self.assertEqual((row["close"], row["lower"]), (False, False))
+        self.assertEqual(self.helper("close", "--", "app-com.example.Term-5.scope", check=False),
+                         {"ok": False, "error": "refused"})
+        self.assertEqual(self.calls(), [])
 
     def test_lowered_by_someone_else(self):
         u = self.unit("app-Busy-3.scope", weight=10)
@@ -217,6 +239,28 @@ class Apps(Fake):
         tck = os.sysconf("SC_CLK_TCK")
         self.ticks(140, 1000 + 2 * tck, start=777)          # two CPUs' worth over 1 s, of 16
         self.assertAlmostEqual(self.rows()["app-Busy-4.scope"]["cpu"], 12.5, delta=1.0)
+
+    def test_an_old_reading_counts_as_none(self):
+        # the dropdown was closed for a while: the share since then isn't what the app does now
+        u = self.unit("app-Busy-6.scope")
+        self.add(145, u, anon=5, ticks=1000, start=777)
+        self.helper("apps")
+        path = os.path.join(self.t, "quickdock", "sysstats-cpu.json")
+        with open(path) as f:
+            state = json.load(f)
+        state["time"] = time.time() - 60
+        with open(path, "w") as f:
+            json.dump(state, f)
+        self.ticks(145, 1000 + 60 * os.sysconf("SC_CLK_TCK"), start=777)
+        self.assertEqual(self.rows()["app-Busy-6.scope"]["cpu"], 0)
+
+    def test_a_cpu_file_of_the_wrong_shape_is_ignored(self):
+        self.add(146, self.unit("app-Busy-7.scope"), anon=5)
+        os.makedirs(os.path.join(self.t, "quickdock"), exist_ok=True)
+        for bad in ('{"time": "x"}', '{"procs": []}', '[]', '{"time": 1, "procs": {"146:500": "x"}}', "null"):
+            with open(os.path.join(self.t, "quickdock", "sysstats-cpu.json"), "w") as f:
+                f.write(bad)
+            self.assertEqual(self.rows()["app-Busy-7.scope"]["cpu"], 0, bad)
 
     def test_a_new_process_with_a_reused_pid_starts_at_zero(self):
         u = self.unit("app-Busy-5.scope")
@@ -311,6 +355,16 @@ class Actions(Fake):
         self.unit("app-Busy-4.scope", weight=10)
         self.assertEqual(self.helper("lower", "--", "app-Busy-4.scope", check=False), {"ok": False, "error": "refused"})
         self.assertEqual(self.calls(), [])
+
+    def test_restore_skips_a_second_instance_it_never_lowered(self):
+        self.unit("app-Busy-8-1.scope")
+        self.helper("lower", "--", "app-Busy-8-1.scope")
+        self.unit("app-Busy-8-2.scope")              # started later, merged into the same row
+        self.assertEqual(self.helper("restore", "--", "app-Busy-8-1.scope", "app-Busy-8-2.scope"), {"ok": True})
+        self.assertEqual(self.calls()[-1], ["--user", "set-property", "--runtime", "--", "app-Busy-8-1.scope",
+                                            "CPUWeight="])
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.record(), [])
 
     def test_restore_only_what_the_record_lists(self):
         self.unit("app-Busy-5.scope", weight=10)

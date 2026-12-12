@@ -14,7 +14,7 @@
 # Stops the dock and the test app at the end.
 # Screenshots: the dropdown is found by comparing the screen with it closed and open, the text in it read with
 # tesseract; the tile's RAM figure is found by its "RAM" label, and its colour checked against Theme.warn / Theme.bad.
-# Needs on the desktop: python3 with Pillow, tesseract.
+# Needs on the VM: ydotool (ydotoold running, sudo -n for it); on the desktop: python3 with Pillow, tesseract.
 # Environment:
 #   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
 #   OUT=<dir>       also save crops of the open dropdown there (sysstats.png and sysstats-<case>.png)
@@ -54,14 +54,16 @@ r() { "$VM" run "$pre $1"; }
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1: $2"; failed=1; }
 
-# bak: the copy of dock.json to put back ("none": there was none); output: the headless output this script added
-bak="" output=""
+# bak: the copy of dock.json to put back ("none": there was none); output: the headless output this script added;
+# ws: the workspace to go back to (the run uses an empty one, so no window changes between two screenshots)
+bak="" output="" ws=""
 cleanup() {
     r "stop
         systemctl --user stop \"\$U\" 2>/dev/null; systemctl --user reset-failed \"\$U\" 2>/dev/null
         rm -rf \"\$ST\" \"\$RT/sysstats-warned.json\" \"\$RT/sysstats-lowered.json\"
         if [ '$bak' = none ]; then rm -f \"\$CFG\"; elif [ -n '$bak' ]; then mv -f '$bak' \"\$CFG\"; fi
-        for o in $output; do hyprctl output remove \$o > /dev/null; done"
+        for o in $output; do hyprctl output remove \$o > /dev/null; done
+        [ -n '$ws' ] && hyprctl dispatch workspace '$ws' > /dev/null"
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -75,8 +77,13 @@ if [ -z "$bak" ]; then
 fi
 if [ "$("$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys; print(len(json.load(sys.stdin)))')" -lt 2 ]; then
     output=SYSSTATS-TEST
-    "$VM" run "hyprctl output create headless $output" > /dev/null
+    # a rule first, so it sits right of the other screens: a catch-all monitor rule would put it on top of them at 0x0,
+    # and clicks would land on the wrong bar (the rule stays in the running Hyprland, for that name only)
+    right=$("$VM" run 'hyprctl monitors -j' | python3 -c 'import json, sys; print(max(m["x"] + m["width"] for m in json.load(sys.stdin)))')
+    "$VM" run "hyprctl keyword monitor $output,1920x1080@60,${right}x0,1 && hyprctl output create headless $output" > /dev/null
 fi
+ws=$("$VM" run 'hyprctl activeworkspace -j' | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+"$VM" run 'hyprctl dispatch workspace name:sysstats-test' > /dev/null
 r 'python3 - "$CFG" <<"EOF"
 import json, os, sys
 p = sys.argv[1]
@@ -126,8 +133,12 @@ c = json.load(open(sys.argv[1]))
 u = max(0.7, min(1.6, c.get(\"scale\") or 1))
 print(max(0.7, min(1.8, c[\"dropdownScale\"] if \"dropdownScale\" in c else u)))" "$CFG"')
 shot() { "$VM" shot "$tmp/$1.png"; }
+click() {   # click <x> <y>: the pointer there (layout coordinates), then a left click; it stays there
+    r "hyprctl dispatch movecursor $1 $2 > /dev/null; sleep 0.3; sudo -n ydotool click 0xC0 > /dev/null"
+}
 # img <mode> <args...>: drop A B -> "x y w h" (layout coordinates) of what changed outside the bars; ocr A x y w h ->
-# the text; find A WORD -> "x y left" of the word inside the bars; crop A x y w h OUT;
+# the text; find A WORD -> "x y left" of the word inside the bars; findin A x y w h WORD -> the same inside that area;
+# crop A x y w h OUT;
 # tint A x y w h COLOR -> how many pixels there are within 40 of COLOR (#rrggbb) in each channel
 img() {
     python3 - "$tmp" "$ox" "$oy" "$layers" "$@" <<'EOF'
@@ -170,13 +181,15 @@ if mode == "drop":
         print(bb[0] + ox, bb[1] + oy, bb[2] - bb[0], bb[3] - bb[1])
 elif mode == "ocr":
     print(" ".join(tesseract(load(a[0]).crop(box(*map(int, a[1:5])))).split()))
-elif mode == "find":
+elif mode in ("find", "findin"):
+    # the word most like the one asked for (any case; small text is often read a letter off): "x y left" of it
+    areas, word = (rects, a[1]) if mode == "find" else ([tuple(map(int, a[1:5]))], a[5])
     best = (0.6, None)
-    for x, y, w, h in rects:
+    for x, y, w, h in areas:
         for line in tesseract(load(a[0]).crop(box(x, y, w, h)), "tsv").splitlines()[1:]:
             c = line.split("\t")
             if len(c) == 12 and c[11].strip():
-                q = difflib.SequenceMatcher(None, c[11].strip().lower(), a[1].lower()).ratio()
+                q = difflib.SequenceMatcher(None, c[11].strip().lower(), word.lower()).ratio()
                 if q >= best[0]:
                     l, t, ww, hh = map(int, c[6:10])
                     best = (q, (round(x + (l + ww / 2) / 3), round(y + (t + hh / 2) / 3), round(x + l / 3)))
@@ -318,15 +331,36 @@ t=$(readdrop recovered)
 if grep -qi "read apps" <<< "$t" || ! grep -q Other <<< "$t"; then fail "list comes back" "[$t]"; else pass "list comes back"; fi
 closed
 
-# --- close needs two presses within 3 s
+# --- close needs two clicks on the button within 3 s; the rows hold still under the pointer meanwhile
 opened closing
-r 'Q action sysstats "close $U" > /dev/null'
-sleep 1
-if r 'systemctl --user is-active --quiet "$U"'; then pass "one press keeps the app"; else fail "one press keeps the app" "the scope is gone"; fi
-r 'Q action sysstats "close $U" > /dev/null'
-if r 'W 50 eval "! systemctl --user is-active --quiet \"\$U\""'; then pass "close"; else fail "close" "the scope still runs"; fi
-sleep 3
+read -r tx ty _ < <(img findin closing $box sysstatstest)
+read -r bx by bw _ <<< "$box"
+if [ -z "${ty:-}" ]; then
+    fail "close" "no test app row in the dropdown"
+else
+    read -r cx cy _ < <(img findin closing "$bx" "$((ty - 16))" "$bw" 32 Close)
+    if [ -z "${cx:-}" ]; then
+        fail "close" "no Close button on the test app row"
+    else
+        # Close disarms after 3 s: the two clicks, the shot and the check in between run in one go on the VM (about
+        # 1.5 s apart); the shot is read after the second click
+        running=$(r "hyprctl dispatch movecursor $cx $cy > /dev/null; sleep 0.3; sudo -n ydotool click 0xC0 > /dev/null
+            sleep 1; grim \"\$ST/armed.png\"; systemctl --user is-active \"\$U\"; sudo -n ydotool click 0xC0 > /dev/null")
+        r 'cat "$ST/armed.png"' > "$tmp/armed.png"
+        read -r _ ay _ < <(img findin armed $box sysstatstest)
+        t=$(img ocr armed "$bx" "$((ty - 16))" "$bw" 32)
+        if [ "$running" = active ] && [ "${ay:-0}" = "$ty" ] && grep -q "Cl[oa]se?" <<< "$t"; then
+            pass "one click arms Close, the app runs and the row stays"
+        else
+            fail "one click arms Close, the app runs and the row stays" "$running, row at ${ay:-none} (was $ty), [$t]"
+        fi
+        if r 'W 50 eval "! systemctl --user is-active --quiet \"\$U\""'; then pass "close"; else fail "close" "the scope still runs"; fi
+    fi
+fi
+r "hyprctl dispatch movecursor $bx $((by - 40)) > /dev/null"
+sleep 4
 shot gone
+box=$(img drop closed gone)
 t=$(readdrop gone)
 if grep -qi sysstatstest <<< "$t" || ! grep -q Other <<< "$t"; then fail "the row goes" "[$t]"; else pass "the row goes"; fi
 closed

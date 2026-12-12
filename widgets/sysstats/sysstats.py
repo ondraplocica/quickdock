@@ -5,8 +5,9 @@ Run as `python3 -I sysstats.py <cmd> ...`; prints one JSON line.
       row = {"id", "units", "scopes", "desktop", "exec", "name", "ram", "swap", "cpu", "close", "lower", "lowered"}
       (ram, swap in bytes; cpu in % of the whole machine since the last call; rows by ram, largest first)
   sysstats.py close|lower|restore [--self <cgroup>] -- <unit>...   -> {"ok"} or {"ok": false, "error": "refused"|"failed"}
---self is the dock's own cgroup (the path after "0::" in its /proc/self/cgroup): that unit's row gets no buttons, and
-the actions refuse it.
+--self is the dock's own cgroup (the path after "0::" in its /proc/self/cgroup). That unit, and the units of the
+helper's parent (the dock) and its ancestors, count as the dock's own: their rows get no buttons, and the actions refuse
+them. (A dock started from a terminal would end with it.)
 
 Actions only touch transient app scopes (app-*.scope, run-*.scope) directly under the user's app.slice, checked again
 right before acting; anything else is refused before systemctl runs. A scope that is already gone is skipped (the app
@@ -15,11 +16,13 @@ quit on its own), so closing it is no error.
   timeout. A Chromium or Electron main process takes its renderers with it, wherever they live.
 - lower: `systemctl --user set-property --runtime -- <scope> CPUWeight=10` for each scope, unless someone else already
   changed its weight; the scopes go into sysstats-lowered.json. A transient unit's runtime drop-ins go away with it.
-- restore: `CPUWeight=` (the default again) for the scopes that record lists; anything else is refused.
+- restore: `CPUWeight=` (the default again) for the scopes that record lists, skipping the others; refused if it
+  lists none of them.
 
-Apps are the direct children of the user manager's app.slice: app-<id>-<n>.scope (a desktop entry's app),
-app-flatpak-<id>-<n>.scope, run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and
-services. Figures come from processes, not cgroups:
+Apps are the direct children of the user manager's app.slice: app[-<launcher>]-<id>-<random>.scope (a desktop entry's
+app, as systemd's desktop-environment naming has it: app-org.gnome.Nautilus-4242.scope, app-flatpak-<id>-<n>.scope,
+app-Hyprland-firefox-a1b2c3d4.scope; a `-` inside the id is escaped as \x2d, so a bare `-` before the id ends a
+launcher), run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and services. Figures come from processes, not cgroups:
 - Chromium and Electron apps move only their main process into their own scope; their renderers stay where the app was
   started (a run-*.scope, or Hyprland's session-N.scope). A process outside app.slice counts for the app of its nearest
   ancestor inside it, and a run-p<PID>-*.scope whose process <PID> moved to an app-* scope joins that app's row.
@@ -47,8 +50,9 @@ MANAGER = "/user.slice/user-%d.slice/user@%d.service" % (UID, UID)
 APP_SLICE = MANAGER + "/app.slice"
 DEFAULT_WEIGHT = 100
 
-SCOPE_RE = re.compile(r"^(?:app-(?:flatpak-)?(?P<app>.+)-\d+|run-.+)\.scope$")
+SCOPE_RE = re.compile(r"^(?:app-(?P<app>.+)-[^-]+|run-.+)\.scope$")
 RUN_RE = re.compile(r"^run-p(?P<pid>\d+)-.*\.scope$")
+FRESH = 10                  # seconds: an older CPU reading counts as none
 
 
 def read(path):
@@ -82,7 +86,7 @@ def desktop_id(unit):
     """The desktop-entry id a unit name carries, or ""."""
     m = SCOPE_RE.match(unit)
     if m and m.group("app"):
-        return unescape(m.group("app"))
+        return unescape(m.group("app").split("-", 1)[-1])          # without a launcher
     if unit.startswith("app-") and unit.endswith(".slice"):
         return unescape(unit[4:-6])
     return ""
@@ -166,18 +170,20 @@ def load_json(path, default):
 
 
 def save_json(path, value):
-    """Written whole or not at all, mode 0600, in a folder only the user can read."""
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".sysstats.", dir=os.path.dirname(path))
+    """Written whole or not at all, mode 0600, in a folder only the user can read; nothing if that fails."""
+    tmp = None
     try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".sysstats.", dir=os.path.dirname(path))
         with os.fdopen(fd, "w") as f:
             json.dump(value, f)
         os.replace(tmp, path)
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def cpu_count():
@@ -188,8 +194,11 @@ def cpu_shares(procs):
     """{pid: % of the whole machine} since the last call (0 for a process that call didn't see); saves this call's."""
     now = time.time()
     last = load_json(CPU_FILE, {})
-    prev = last.get("procs", {}) if isinstance(last, dict) else {}
-    elapsed = now - last.get("time", now) if isinstance(last, dict) else 0
+    last = last if isinstance(last, dict) else {}
+    then, prev = last.get("time"), last.get("procs")
+    elapsed = now - then if isinstance(then, (int, float)) else 0.0
+    if not (0 < elapsed <= FRESH and isinstance(prev, dict)):
+        elapsed, prev = 0.0, {}
     scale = 100.0 / (os.sysconf("SC_CLK_TCK") * elapsed * cpu_count()) if elapsed > 0 else 0
     shares, keep = {}, {}
     for pid, p in procs.items():
@@ -220,6 +229,26 @@ def lowered_record():
     if live != rec:
         save_json(LOWERED_FILE, live)
     return live
+
+
+def self_units(self_cgroup):
+    """The units that count as the dock's own: --self, and those of the helper's parent (the dock) and its ancestors."""
+    out = {unit_of(self_cgroup)} if self_cgroup else set()
+    pid, seen = os.getppid(), set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        cg, stat = read(os.path.join(PROC, str(pid), "cgroup")), read(os.path.join(PROC, str(pid), "stat"))
+        if cg is None or not stat:
+            break
+        for line in cg.splitlines():
+            if line.startswith("0::"):
+                out.add(unit_of(line[3:].strip()))
+        try:
+            pid = int(stat[stat.rfind(")") + 2:].split()[1])
+        except (IndexError, ValueError):
+            break
+    out.discard(None)
+    return out
 
 
 def meminfo_used():
@@ -281,7 +310,7 @@ def cmd_apps(self_cgroup):
     runs = {u for r in rows.values() for u in r["units"] if u.startswith("run-")}
     desc = descriptions(runs)
     lowered = set(lowered_record())
-    self_unit = unit_of(self_cgroup) if self_cgroup else None
+    mine_units = self_units(self_cgroup)
     out = []
     for u, r in rows.items():
         units = sorted(r["units"])
@@ -295,7 +324,7 @@ def cmd_apps(self_cgroup):
             name = desktop.rsplit(".", 1)[-1] if "." in desktop else desktop
         else:
             name = main
-        mine = self_unit in r["units"]
+        mine = bool(mine_units & r["units"])
         is_lowered = any(x in lowered for x in scopes)
         out.append({"id": main, "units": units, "scopes": scopes, "desktop": desktop, "exec": exe, "name": name,
                     "ram": r["ram"], "swap": r["swap"], "cpu": round(r["cpu"], 1),
@@ -316,8 +345,8 @@ def systemctl(*args):
 
 
 def cmd_action(cmd, units, self_cgroup):
-    self_unit = unit_of(self_cgroup) if self_cgroup else None
-    if not units or any(not is_scope(u) or u == self_unit for u in units):
+    mine = self_units(self_cgroup)
+    if not units or any(not is_scope(u) or u in mine for u in units):
         return {"ok": False, "error": "refused"}
     record = lowered_record()
     live = [u for u in units if exists(u)]
@@ -335,11 +364,12 @@ def cmd_action(cmd, units, self_cgroup):
                 ok = False
         save_json(LOWERED_FILE, record)
         return {"ok": True} if ok else {"ok": False, "error": "failed"}
-    # restore
-    if any(u not in record for u in live):
+    # restore: what the record lists, which may be only some of a row's scopes (a second instance started later)
+    mine = [u for u in live if u in record]
+    if live and not mine:
         return {"ok": False, "error": "refused"}
     ok = True
-    for u in live:
+    for u in mine:
         if systemctl("set-property", "--runtime", "--", u, "CPUWeight="):
             record = [x for x in record if x != u]
         else:

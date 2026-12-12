@@ -30,13 +30,14 @@ Tile {
     readonly property string runtime: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/quickdock"
     readonly property string selfCgroup: (/^0::(.*)$/m.exec(selfFile.text()) || ["", ""])[1].trim()
 
-    // the dropdown's list (sysstats.py apps), and what its buttons are doing
-    property var apps: []
+    // the dropdown's list: one row per app (helper rows that lead to the same desktop entry merge), and what its
+    // buttons are doing, keyed by the row's key (the entry's id, else "unit:" and the helper's id)
+    property var rows: []                    // { key, name, icon, ram, cpu, parts: [helper rows] }
     property real otherRam: 0
     property string appsError: ""
-    property var errors: ({})                // row id -> "Couldn't close" / "Couldn't change", until the next list
-    property var closing: ({})               // row id -> true after the second click on Close
-    property string armed: ""                // row id whose Close reads "Close?"
+    property var errors: ({})                // key -> { text: "Couldn't close" / "Couldn't change", at: ms }
+    property var closing: ({})               // key -> true after the second click on Close, until the row goes
+    property string armed: ""                // key whose Close reads "Close?"
     property int warnLevel: 0                // a notification waits for the list
 
     readonly property int samples: 200
@@ -50,7 +51,7 @@ Tile {
         const s = String(arg || ""), i = s.indexOf(" ");
         const cmd = i < 0 ? s : s.slice(0, i), unit = i < 0 ? "" : s.slice(i + 1);
         if (cmd === "toggle") { toggle(); return; }
-        const row = w.apps.find(r => r.units.indexOf(unit) >= 0);
+        const row = w.rows.find(r => r.parts.some(p => p.units.indexOf(unit) >= 0));
         if (!row) return;
         if (cmd === "lower") lowerOrRestore(row);
         else if (cmd === "close") pressClose(row);
@@ -100,32 +101,52 @@ Tile {
         catch (e) { return null; }
     }
     function sendWarning(level) {
-        const top = w.apps.length ? w.apps[0] : null;
-        const body = top ? w.appName(top) + " uses " + w.gb(top.ram) + " GB" : "";
+        const top = w.rows.reduce((a, b) => !a || b.ram > a.ram ? b : a, null);
+        const body = top ? top.name + " uses " + w.gb(top.ram) + " GB" : "";
         Quickshell.execDetached(["notify-send", "-a", "System Stats", level === 2 ? "Memory almost full" : "Memory low", body]);
     }
 
     // ---- the list ----
-    function refresh() { if (!appsProc.running) appsProc.running = true; }
+    // a list asked for while one runs follows it (after an action the list must start after the action)
+    function refresh() {
+        if (appsProc.running) { appsProc.again = true; return; }
+        appsDone.stop();                      // it belongs to the run before
+        appsProc.again = false;
+        appsProc.got = false;
+        appsProc.startedAt = Date.now();
+        appsProc.running = true;
+    }
     Timer { interval: 2000; running: pop.open; repeat: true; triggeredOnStart: true; onTriggered: w.refresh() }
     Process {
         id: appsProc
+        property bool again: false
+        property bool got: false             // this run's output came
+        property real startedAt: 0
         command: ["python3", "-I", w.script, "apps", "--self", w.selfCgroup]
-        stdout: StdioCollector { onStreamFinished: w.gotApps(text) }
+        stdout: StdioCollector { onStreamFinished: { appsProc.got = true; w.gotApps(text, appsProc.startedAt); } }
+        onRunningChanged: if (!running) appsDone.restart()
     }
-    function gotApps(text) {
+    // a run that ended without output (python3 missing: no stream at all) counts as a failed list
+    Timer { id: appsDone; interval: 300       // after the end: the stream's last part may come after it
+        onTriggered: {
+            if (!appsProc.got) { appsProc.got = true; w.gotApps("", appsProc.startedAt); }
+            if (appsProc.again) w.refresh();
+        } }
+    function gotApps(text, startedAt) {
         let r = null;
         try { r = JSON.parse(text); } catch (e) {}
-        if (r && r.ok) {
-            w.apps = r.apps;
-            w.otherRam = r.other.ram;
+        if (r && r.ok && Array.isArray(r.apps)) {
+            w.rows = w.merge(r.apps);
+            w.otherRam = Number(r.other && r.other.ram) || 0;
             w.appsError = "";
         } else {
             w.appsError = "Couldn't read apps";
         }
-        w.errors = ({});
-        const ids = w.apps.map(a => a.id), c = {};
-        for (const k in w.closing) if (ids.indexOf(k) >= 0) c[k] = true;
+        const e = {};                         // an error stays until a list that started after it
+        for (const k in w.errors) if (w.errors[k].at > startedAt) e[k] = w.errors[k];
+        w.errors = e;
+        const keys = w.rows.map(x => x.key), c = {};
+        for (const k in w.closing) if (keys.indexOf(k) >= 0) c[k] = true;
         w.closing = c;
         if (w.warnLevel > 0) {
             const l = w.warnLevel;
@@ -134,52 +155,73 @@ Tile {
         }
     }
 
-    // ---- names: the program the user launched, else the desktop entry, else what the helper found ----
-    function entryFor(row) {
-        if (row.exec) {
-            const base = row.exec.split("/").pop();
-            const e = DesktopEntries.applications.values.find(x => x.command && x.command.length
-                && String(x.command[0]).split("/").pop() === base);
-            if (e) return e;
-        }
-        return row.desktop ? DesktopEntries.byId(row.desktop) : null;
+    // ---- names: the entry of the program the user launched, else the unit's desktop entry, else what the helper found
+    function entryFor(a) {
+        const e = a.exec ? S.entryForProgram(DesktopEntries.applications.values, a.exec) : null;
+        return e || (a.desktop ? DesktopEntries.byId(a.desktop) : null);
     }
-    function appName(row) { const e = entryFor(row); return e && e.name ? e.name : row.name; }
-    function appIcon(row) { const e = entryFor(row); return e && e.icon ? e.icon : ""; }
+    function merge(apps) {
+        const out = [], at = {};
+        for (const a of apps) {
+            const e = w.entryFor(a), key = e && e.id ? e.id : "unit:" + a.id;
+            if (at[key] === undefined) {
+                at[key] = out.length;
+                out.push({ key: key, name: e && e.name ? e.name : a.name, icon: e && e.icon ? e.icon : "",
+                           ram: a.ram, cpu: a.cpu, parts: [a] });
+            } else {
+                const x = out[at[key]];
+                x.ram += a.ram;
+                x.cpu += a.cpu;
+                x.parts.push(a);
+            }
+        }
+        return out;
+    }
     function gb(bytes) { return (bytes / 1073741824).toFixed(1); }
 
-    // ---- buttons ----
+    // ---- buttons: a merged row acts on every part that allows it ----
+    function scopesOf(row, flag) { return [].concat(...row.parts.filter(p => p[flag]).map(p => p.scopes)); }
+    function canClose(row) { return row.parts.some(p => p.close); }
+    function isLowered(row) { return row.parts.some(p => p.lowered); }
+    function canLower(row) { return isLowered(row) || row.parts.some(p => p.lower); }
     Timer { id: disarm; interval: 3000; onTriggered: w.armed = "" }
     function pressClose(row) {
-        if (w.closing[row.id] || !row.close) return;
-        if (w.armed !== row.id) { w.armed = row.id; disarm.restart(); return; }
+        if (w.closing[row.key] || !w.canClose(row)) return;
+        if (w.armed !== row.key) { w.armed = row.key; disarm.restart(); return; }
+        if (!w.run("close", row.key, w.scopesOf(row, "close"))) return;   // another action runs: still armed
         w.armed = "";
-        const c = Object.assign({}, w.closing); c[row.id] = true; w.closing = c;
-        w.run("close", row);
+        const c = Object.assign({}, w.closing); c[row.key] = true; w.closing = c;
     }
     function lowerOrRestore(row) {
-        if (row.lowered) w.run("restore", row);
-        else if (row.lower) w.run("lower", row);
+        if (w.isLowered(row)) w.run("restore", row.key, w.scopesOf(row, "lowered"));
+        else if (row.parts.some(p => p.lower)) w.run("lower", row.key, w.scopesOf(row, "lower"));
     }
-    function run(kind, row) {
-        if (actProc.running) return;
-        actProc.rowId = row.id;
+    function run(kind, key, scopes) {
+        if (actProc.running || !scopes.length) return false;
+        actDone.stop();
+        actProc.got = false;
+        actProc.rowId = key;
         actProc.kind = kind;
-        actProc.command = ["python3", "-I", w.script, kind, "--self", w.selfCgroup, "--"].concat(row.scopes);
+        actProc.command = ["python3", "-I", w.script, kind, "--self", w.selfCgroup, "--"].concat(scopes);
         actProc.running = true;
+        return true;
     }
     Process {
         id: actProc
         property string rowId: ""
         property string kind: ""
-        stdout: StdioCollector { onStreamFinished: w.acted(actProc.rowId, actProc.kind, text) }
+        property bool got: false
+        stdout: StdioCollector { onStreamFinished: { actProc.got = true; w.acted(actProc.rowId, actProc.kind, text); } }
+        onRunningChanged: if (!running) actDone.restart()
     }
+    Timer { id: actDone; interval: 300
+        onTriggered: if (!actProc.got) { actProc.got = true; w.acted(actProc.rowId, actProc.kind, ""); } }
     function acted(id, kind, text) {
         let r = null;
         try { r = JSON.parse(text); } catch (e) {}
         if (!r || !r.ok) {
             const e = Object.assign({}, w.errors);
-            e[id] = kind === "close" ? "Couldn't close" : "Couldn't change";
+            e[id] = { text: kind === "close" ? "Couldn't close" : "Couldn't change", at: Date.now() };
             w.errors = e;
             if (kind === "close") { const c = Object.assign({}, w.closing); delete c[id]; w.closing = c; }
             return;                           // the error stays until the next list
