@@ -6,3 +6,7 @@ NotesCore 1.0 NotesCore.qml
 singleton NotesHub 1.0 NotesHub.qml
 NotesWindow 1.0 NotesWindow.qml
 ListStore 1.0 ListStore.qml
+ViewSwitch 1.0 ViewSwitch.qml
+CommandsPane 1.0 CommandsPane.qml
+ShortcutsPane 1.0 ShortcutsPane.qml
+ListField 1.0 ListField.qml
