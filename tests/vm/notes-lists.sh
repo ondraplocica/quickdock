@@ -394,11 +394,14 @@ print(c[\"at\"][0], c[\"at\"][1], c[\"size\"][0], c[\"size\"][1])'")
         key -k Escape
     fi
 
-    # Delete twice on "Echo 2" (now row 1, below "Hand x": y 114, 56 px)
+    # Delete twice on "Echo 2" (now row 1, below "Hand x": y 114, 56 px); its edit row's buttons are about 116 px
+    # lower, at the right
     sleep 1
     tap 605 142
     now cmds5
-    read -r gx gy _ < <(img find cmds5 "$dx" "$dy" "$dw" "$dh" Delete)
+    read -r bx by < <(at 380 196)
+    read -r gx gy _ < <(img find cmds5 "$bx" "$by" "$(scaled 248)" "$(scaled 90)" Delete)
+    [ -z "${gy:-}" ] && [ -n "${OUT:-}" ] && cp "$tmp/cmds5.png" "$OUT/delete-failed.png"
     if [ -n "${gy:-}" ]; then
         click "$gx" "$gy"
         sleep 0.8
@@ -454,8 +457,15 @@ if [ $geo = 1 ]; then
     key Web
     ctrl -k Return
     filecheck "move section" S 't.endswith("## Web\n\n- Super + B: Browser\n") and t.count("Browser") == 1'
-    r 'Q toggle notes' > /dev/null
+
+    # Esc with the search empty (the keys are back in it) closes the dropdown
     sleep 1
+    key -k Escape
+    sleep 1.5
+    now esc
+    read -r ex _ < <(img drop closed esc)
+    if [ -z "${ex:-}" ]; then pass "esc closes"
+    else fail "esc closes" "the dropdown is still there"; r 'Q toggle notes' > /dev/null; sleep 1; fi
 fi
 
 logcheck "log clean"
