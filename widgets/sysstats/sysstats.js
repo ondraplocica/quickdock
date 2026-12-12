@@ -43,16 +43,20 @@ function rawLevel(m, lowAt, criticalAt) {
     return levelAt(m, lowAt, criticalAt, 0);
 }
 
-// state = { level, pending, count }: a higher level starts after SAMPLES readings at it; a level ends after SAMPLES
-// readings that are MARGIN points clear of it
+// state = { level, pending, count }: a higher level starts after SAMPLES readings above the current one, at the lowest
+// level they reached; a level eases after SAMPLES readings MARGIN points clear of it, to the highest level they were
+// still at. (Readings that alternate between two levels thus settle on the milder one, instead of resetting the count.)
 function nextState(state, m, lowAt, criticalAt) {
     const raw = levelAt(m, lowAt, criticalAt, 0);
     const held = levelAt(m, lowAt, criticalAt, MARGIN);
-    const want = raw > state.level ? raw : (held < state.level ? held : state.level);
-    if (want === state.level) return { level: state.level, pending: state.level, count: 0 };
-    const count = want === state.pending ? state.count + 1 : 1;
-    if (count >= SAMPLES) return { level: want, pending: want, count: 0 };
-    return { level: state.level, pending: want, count: count };
+    const up = raw > state.level, down = !up && held < state.level;
+    if (!up && !down) return { level: state.level, pending: state.level, count: 0 };
+    const want = up ? raw : held;
+    const same = state.count > 0 && (state.pending > state.level) === up;
+    const pending = !same ? want : (up ? Math.min(state.pending, want) : Math.max(state.pending, want));
+    const count = same ? state.count + 1 : 1;
+    if (count >= SAMPLES) return { level: pending, pending: pending, count: 0 };
+    return { level: state.level, pending: pending, count: count };
 }
 
 // a notification when the level rises, unless this level (or a higher one) was notified in the last 30 minutes;
@@ -71,4 +75,18 @@ function claim(prevLevel, level, fromFile, nowMs) {
     if (!shouldNotify(prevLevel, level, last, nowMs)) return false;
     sent = { level: level, time: nowMs };
     return true;
+}
+
+// The desktop entry a program belongs to (a run-* scope's program, from Dock.launch), or null. Only when exactly one
+// entry starts with that program, and never for a shell, an interpreter or a launcher: those run anything, and a wrong
+// match would put an app's name on something else and merge the two rows, so one Close would stop both.
+const RUNNERS = ["sh", "bash", "dash", "zsh", "fish", "env", "perl", "ruby", "node", "java", "wine", "flatpak",
+                 "xdg-open", "gio", "gtk-launch", "systemd-run", "setsid", "nohup", "sudo", "pkexec", "dbus-launch",
+                 "uwsm", "uwsm-app", "app2unit", "steam"];
+function entryForProgram(entries, exec) {
+    const base = String(exec || "").split("/").pop();
+    if (!base || RUNNERS.indexOf(base) >= 0 || /^python[0-9.]*$/.test(base)) return null;
+    const hits = entries.filter(e => e && e.command && e.command.length
+                                     && String(e.command[0]).split("/").pop() === base);
+    return hits.length === 1 ? hits[0] : null;
 }

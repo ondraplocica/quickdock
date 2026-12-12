@@ -96,3 +96,30 @@ test("after a restart the file holds the claim", () => {
     const d = load("widgets/sysstats/sysstats.js"), t = 1_000_000_000;
     assert.equal(d.claim(0, 2, { level: 2, time: t }, t + 60e3), false);
 });
+test("readings at a higher level count towards a lower one", () => {
+    // available alternates around criticalAt with swap full: below lowAt the whole time, so low after 2 samples
+    let st = { level: 0, pending: 0, count: 0 };
+    for (let i = 0; i < 4; i++) st = s.nextState(st, mem(i % 2 ? 10.2 : 9.8, 85), 15, 10);
+    assert.equal(st.level, 1);
+});
+test("readings clear of every level count towards easing to a lower one", () => {
+    // coming down from critical, available alternates between "still low" and "clear": never critical again
+    let st = { level: 2, pending: 2, count: 0 };
+    for (let i = 0; i < 4; i++) st = s.nextState(st, mem(i % 2 ? 18.5 : 13.5, 85), 15, 10);
+    assert.equal(st.level, 1);
+    for (let i = 0; i < 6; i++) st = s.nextState(st, mem(i % 2 ? 18.5 : 13.5, 85), 15, 10);
+    assert.equal(st.level, 1);                                  // 13.5 is not 3 points clear of low
+});
+test("a program names an app only when it is the app's own and no other entry has it", () => {
+    const e = (id, ...command) => ({ id: id, command: command });
+    const entries = [e("org.example.Editor", "/usr/bin/editor", "%F"), e("tool", "sh", "-c", "tool"),
+                     e("browser", "browser"), e("browser-app", "browser", "--app=x"), e("script", "python3", "x.py")];
+    assert.equal(s.entryForProgram(entries, "/usr/bin/editor").id, "org.example.Editor");
+    assert.equal(s.entryForProgram(entries, "editor").id, "org.example.Editor");
+    assert.equal(s.entryForProgram(entries, "/bin/sh"), null);            // a shell runs anything
+    assert.equal(s.entryForProgram(entries, "/usr/bin/python3"), null);   // so does an interpreter
+    assert.equal(s.entryForProgram(entries, "/usr/bin/python3.13"), null);
+    assert.equal(s.entryForProgram(entries, "browser"), null);            // two entries start it
+    assert.equal(s.entryForProgram(entries, "/usr/bin/other"), null);
+    assert.equal(s.entryForProgram(entries, ""), null);
+});
