@@ -245,6 +245,28 @@ class Edit(Base):
                          [(it["name"], it["command"], it["explanation"]), ("Z", "z", "")])
         self.assertIn("\n````sh\n", self.get("c.md"))
 
+    def test_escape_only_what_would_end_the_explanation(self):
+        # "# x" and "### x" are no "## " heading; a backslash typed before "## " stays
+        expl = "# run as root\n### Details\n\\## literal\n\\x\n  ## indented"
+        self.ok("add", "commands", {"item": {"name": "A", "command": "a", "explanation": expl}})
+        self.assertEqual(self.get("c.md"),
+                         "## A\n\n```sh\na\n```\n\n# run as root\n### Details\n\\\\## literal\n\\x\n  \\## indented\n")
+        self.assertEqual(self.item("commands", 0)["explanation"], expl)
+
+    def test_edit_hidden_by_an_unclosed_fence_writes_nothing(self):
+        # the file ends inside a fence: what goes at its end would be fence content, not an item
+        sc = "## Windows\n\n- Super + Q: Close\n\n```\nstray\n"
+        self.put("s.md", sc)
+        self.err("add", "shortcuts", {"item": {"keys": "Super + B", "action": "Browser", "section": "Media"}}, "hidden")
+        q = self.item("shortcuts", 0)
+        self.err("update", "shortcuts", {"raw": q["raw"], "at": q["at"],
+                 "item": {"keys": "Super + Q", "action": "Close", "section": "Media"}}, "hidden")
+        self.assertEqual(self.get("s.md"), sc)
+        cmds = "# Commands\n\nNotes:\n```\nscratch\n"
+        self.put("c.md", cmds)
+        self.err("add", "commands", {"item": {"name": "A", "command": "a", "explanation": ""}}, "hidden")
+        self.assertEqual(self.get("c.md"), cmds)
+
     def test_blank_fields(self):
         self.err("add", "commands", {"item": {"name": "A", "command": "  \n ", "explanation": ""}}, "bad-item")
         self.ok("add", "commands", {"item": {"name": "a\nb", "command": "x\n\n", "explanation": "\n\nwhy\n\n"}})
@@ -444,6 +466,27 @@ class TermRc(Base):
         self.assertFalse(ran_before, "ran without Enter")
         self.assertIn(command.strip().split("\n")[0][:30], before)
         self.assertTrue(ran_after, "didn't run after Enter")
+
+    def test_staged_file_goes_before_bashrc(self):
+        # a ~/.bashrc that hands over to another program never comes back to term-rc.sh
+        with open(os.path.join(self.home, ".bashrc"), "w") as f:
+            f.write("exec sleep 3\n")
+        path = os.path.join(self.home, "staged")
+        with open(path, "w") as f:
+            f.write("echo secret")
+        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm"}
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execvpe("bash", ["bash", "--rcfile", RC, "-i", "-s", path], env)
+        try:
+            t0 = time.time()
+            while os.path.exists(path) and time.time() - t0 < 2:
+                time.sleep(0.05)
+            self.assertFalse(os.path.exists(path), "the staged file stays")
+        finally:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            os.close(fd)
 
     def test_one_line(self):
         self.check('touch M1; echo "it ran $((1+1))"', "M1")

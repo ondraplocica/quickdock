@@ -12,7 +12,8 @@ import "lists.js" as L
 // Edit and + open an edit row, in place of the row or at the top. While it is open the list stays as it was, so a
 // reload (a hand edit, a sync) neither moves nor drops it, and the search takes no typing; the list is filled again
 // when it closes. Done with nothing changed closes it without a write. When lists.py finds the command changed or
-// gone (code "changed"), the row stays open with what was typed and Done then adds it as a new command.
+// gone (code "changed"), the row stays open with what was typed and Done then adds it as a new command; a delete that
+// finds it so deletes nothing, and the row closes on the list as it is now.
 Item {
     id: pane
     property ListStore store: null
@@ -48,9 +49,13 @@ Item {
         property bool orphan: false
         // an add, update or delete is running
         property bool busy: false
+        // counts the edit rows opened: the reply to an edit of an earlier row is dropped (the list still reloads)
+        property int seq: 0
         property int sel: 0
         // the row whose Copy shows a check: "<at>:<raw>"
         property string copied: ""
+        // a terminal is being started: Enter held down starts one
+        property bool launching: false
         property string listQuery: ""
         // the rows the list shows
         property var shown: []
@@ -89,8 +94,10 @@ Item {
 
         function terminal(i) {
             const it = d.at(i);
-            if (!it || !pane.store) return;
+            if (!it || !pane.store || d.launching) return;
+            d.launching = true;
             pane.store.terminal(it.command, ok => {
+                d.launching = false;
                 if (ok) pane.launched();
             });
         }
@@ -107,6 +114,7 @@ Item {
         function edit(i) {
             const it = d.at(i);
             if (!it || d.editing) return;
+            d.seq++;
             d.target = it;
             d.draft = null;
             d.orphan = false;
@@ -121,6 +129,7 @@ Item {
                 return;
             }
             searchInput.text = "";
+            d.seq++;
             d.target = null;
             d.draft = null;
             d.orphan = false;
@@ -141,10 +150,12 @@ Item {
             d.relist();
             searchInput.forceActiveFocus();
         }
-        // after an edit: closed when it worked; "changed" leaves the row open for an add
-        function settle(ok, code) {
+        // the reply to an edit of row n: the row closes when it worked; after "changed" an update leaves it open for
+        // an add, and a delete closes it (nothing was deleted, and the list shows the command as it is now)
+        function settle(n, op, ok, code) {
             d.busy = false;
-            if (ok) d.close();
+            if (n !== d.seq || !d.editing) return;
+            if (ok || (op === "delete" && code === "changed")) d.close();
             else if (code === "changed") d.orphan = true;
         }
         function done(item) {
@@ -156,13 +167,15 @@ Item {
                 return;
             }
             d.busy = true;
-            if (!t || d.orphan) pane.store.add(item, d.settle);
-            else pane.store.update(t, item, d.settle);
+            const n = d.seq;
+            if (!t || d.orphan) pane.store.add(item, (ok, code) => d.settle(n, "add", ok, code));
+            else pane.store.update(t, item, (ok, code) => d.settle(n, "update", ok, code));
         }
         function remove() {
             if (!pane.store || d.busy || !d.target || d.orphan) return;
             d.busy = true;
-            pane.store.remove(d.target, d.settle);
+            const n = d.seq;
+            pane.store.remove(d.target, (ok, code) => d.settle(n, "delete", ok, code));
         }
     }
     Timer { id: copiedTimer; interval: 1200; onTriggered: d.copied = "" }

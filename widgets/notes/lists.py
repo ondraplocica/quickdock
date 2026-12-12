@@ -6,12 +6,13 @@
   lists.py delete <kind> <file>  stdin {"raw", "at"}         -> {"ok"}
   lists.py stage                 stdin {"command", "terminal"} -> {"ok", "argv"}   see cmd_stage
 Errors: {"ok": false, "error": "usage" | "not-a-file" | "not-utf8" | "too-big" | "io" | "changed" | "read-only" |
-"bad-item" | "no-terminal"}.
+"bad-item" | "hidden" | "no-terminal"}. hidden: the edit would not read back (it lands after a fence the file never
+closes); nothing is written.
 
 Commands file: an item runs from a "## " heading line to the next one or the end of the file. Its name is the heading
 text, its command the first fenced block in it (``` or ~~~, three or more, any info string; it may span lines), its
-explanation the rest of its text, trimmed, with one leading backslash dropped before #, ``` and ~~~ (the widget writes
-that backslash so such a line can't become a heading or a fence). An item without a fenced block, and the text before
+explanation the rest of its text, trimmed, with one leading backslash dropped from a line that would be a "## " heading
+or a fence opener without its backslashes (the widget writes one more, so such a line can't end the item). An item without a fenced block, and the text before
 the first heading, are kept but not listed. Lines inside a fence are never headings.
   item: {"name", "command", "explanation", "raw", "at"}
 Shortcuts file: "## " headings start sections; "- keys: action" (or "* ") lines are shortcuts. Keys are split on ", "
@@ -41,8 +42,8 @@ KINDS = ("commands", "shortcuts")
 OPENER = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}##(?:[ \t]+(.*?))?[ \t]*$")
 BULLET = re.compile(r"^[ \t]*[-*][ \t]+(.*)$")
-UNESCAPE = re.compile(r"^( {0,3})\\(#|```|~~~)")
-ESCAPE = re.compile(r"^( {0,3})(#|```|~~~)")
+# an explanation line: its indent, its leading backslashes, the rest
+LEAD = re.compile(r"^( {0,3})(\\*)(.*)$", re.S)
 
 
 class Fail(Exception):
@@ -81,6 +82,28 @@ def opener(text):
     if ch == "`" and "`" in m.group(3):
         return None
     return len(m.group(1)), ch, len(m.group(2))
+
+
+def special(text):
+    """A line that would end an explanation: a "## " heading or a fence opener."""
+    return HEADING.match(text) is not None or opener(text) is not None
+
+
+def lead(text):
+    m = LEAD.match(text)
+    return m.groups() if m else ("", "", text)
+
+
+def escape(text):
+    """An explanation line as the widget writes it: one more backslash before a heading or a fence opener, also one
+    that already has backslashes before it, so unescape gives the same line back."""
+    indent, bs, rest = lead(text)
+    return indent + "\\" + bs + rest if special(indent + rest) else text
+
+
+def unescape(text):
+    indent, bs, rest = lead(text)
+    return indent + bs[1:] + rest if bs and special(indent + rest) else text
 
 
 def closes(text, ch, n):
@@ -147,7 +170,7 @@ def command_item(lines, start, end):
         i = j + 1
     if command is None:
         return None
-    expl = [UNESCAPE.sub(r"\1\2", t) for t in expl]
+    expl = [unescape(t) for t in expl]
     while expl and not expl[0].strip():
         expl.pop(0)
     while expl and not expl[-1].strip():
@@ -312,7 +335,7 @@ def command_block(item, nl):
     run = max((len(m) for m in re.findall(r"`+", command)), default=0)
     fence = "`" * max(3, run + 1)
     lines = ["## " + name, "", fence + "sh"] + cmd + [fence]
-    expl = [ESCAPE.sub(r"\1\\\2", t) for t in text_lines(item.get("explanation"))]
+    expl = [escape(t) for t in text_lines(item.get("explanation"))]
     if expl:
         lines += [""] + expl
     return [t + nl for t in lines]
@@ -522,10 +545,14 @@ def cmd_edit(op, kind, path):
                 raise Fail("io")
         lines = split_lines(body)
         nl = next(("\r\n" if t.endswith("\r\n") else "\n" for t in lines if t.endswith("\n")), "\n")
+        count = len(parse(kind, body)["items"])
         EDITS[(op, kind)](lines, req, nl)
         new = (bom + "".join(lines)).encode("utf-8")
         if new == data:
             out({"ok": True})
+        # an item written where it doesn't read back as one (after a fence the file never closes)
+        if len(parse(kind, "".join(lines))["items"]) != count + {"add": 1, "update": 0, "delete": -1}[op]:
+            raise Fail("hidden")
         if len(new) > LIMIT:
             raise Fail("too-big")
         write(path, new, mode)

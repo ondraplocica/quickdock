@@ -130,12 +130,15 @@ Tile {
             store: w.core ? w.core.commands : null
             // its focus grab would keep the keys from the new terminal
             onLaunched: pop.open = false
+            // the search let it through: it was empty
+            Keys.onEscapePressed: pop.open = false
         }
         ShortcutsPane {
             id: shortcutsPane
             anchors.fill: parent
             visible: w.view === "shortcuts"
             store: w.core ? w.core.shortcuts : null
+            Keys.onEscapePressed: pop.open = false
         }
     }
 }

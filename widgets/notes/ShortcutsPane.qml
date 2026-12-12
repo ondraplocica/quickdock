@@ -71,7 +71,10 @@ Item {
         property var draft: null
         // the shortcut was changed or removed elsewhere: Done adds, and there is nothing to delete
         property bool orphan: false
+        // an add, update or delete is running
         property bool busy: false
+        // counts the edit rows opened: the reply to an edit of an earlier row is dropped (the list still reloads)
+        property int seq: 0
         property string listQuery: ""
         // the rows the list shows: { kind: "head", name }, a shortcut (kind "item"), or { kind: "new" }
         property var shown: []
@@ -107,6 +110,7 @@ Item {
         function edit(i) {
             const it = d.at(i);
             if (!it || d.editing) return;
+            d.seq++;
             d.target = it;
             d.draft = null;
             d.orphan = false;
@@ -120,6 +124,7 @@ Item {
                 return;
             }
             searchInput.text = "";
+            d.seq++;
             d.target = null;
             d.draft = null;
             d.orphan = false;
@@ -139,9 +144,12 @@ Item {
             d.relist();
             searchInput.forceActiveFocus();
         }
-        function settle(ok, code) {
+        // the reply to an edit of row n: the row closes when it worked; after "changed" an update leaves it open for
+        // an add, and a delete closes it (nothing was deleted, and the list shows the shortcut as it is now)
+        function settle(n, op, ok, code) {
             d.busy = false;
-            if (ok) d.close();
+            if (n !== d.seq || !d.editing) return;
+            if (ok || (op === "delete" && code === "changed")) d.close();
             else if (code === "changed") d.orphan = true;
         }
         function done(item) {
@@ -152,13 +160,15 @@ Item {
                 return;
             }
             d.busy = true;
-            if (!t || d.orphan) pane.store.add(item, d.settle);
-            else pane.store.update(t, item, d.settle);
+            const n = d.seq;
+            if (!t || d.orphan) pane.store.add(item, (ok, code) => d.settle(n, "add", ok, code));
+            else pane.store.update(t, item, (ok, code) => d.settle(n, "update", ok, code));
         }
         function remove() {
             if (!pane.store || d.busy || !d.target || d.orphan) return;
             d.busy = true;
-            pane.store.remove(d.target, d.settle);
+            const n = d.seq;
+            pane.store.remove(d.target, (ok, code) => d.settle(n, "delete", ok, code));
         }
         // keys lists.py takes: no ": ", and no combination ("a + b", split on ", ") with an empty key
         function keysOk(keys) {
