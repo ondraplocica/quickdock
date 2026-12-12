@@ -11,7 +11,7 @@ import "../../core"
 //   was edited or removed elsewhere, nothing was written).
 // - error: the last failure as the views show it. A user action (an edit, Terminal, Copy) clears it first; a read
 //   that works clears only a read error, so "Changed elsewhere" stays while the list reloads.
-// - terminal(command): the command never goes in argv (the journal logs a scope's command line, ps shows it): it goes
+// - terminal(command, cb): the command never goes in argv (the journal logs a scope's command line, ps shows it): it goes
 //   to `lists.py stage` on stdin, which puts it in a private file, and the terminal starts through Dock.launch with
 //   bash and that file's path (term-rc.sh types it in, unrun).
 // - copy(command, cb): wl-copy with the text on stdin, as NoteEditor copies; cb() once wl-copy holds it.
@@ -74,11 +74,14 @@ Item {
     function remove(old, cb) {
         d.edit("delete", { raw: old.raw, at: old.at }, cb);
     }
-    function terminal(command) {
+    // cb(ok) once the terminal was started, or not
+    function terminal(command, cb) {
         store.error = "";
         d.run(["stage"], { command: String(command), terminal: store.terminalOption }, o => {
-            if (o && o.ok && Array.isArray(o.argv) && o.argv.length > 0) Dock.launch(o.argv, store.home);
+            const ok = !!o && o.ok === true && Array.isArray(o.argv) && o.argv.length > 0;
+            if (ok) Dock.launch(o.argv, store.home);
             else store.error = o && o.error === "no-terminal" ? "No terminal found" : "Couldn't open a terminal";
+            if (cb) cb(ok);
         });
     }
     function copy(command, cb) {

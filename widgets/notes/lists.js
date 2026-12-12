@@ -26,11 +26,15 @@ function filtered(items, query, kind) {
     return Array.prototype.filter.call(items || [], it => matches(it, query, kind));
 }
 
-// [{ name, items }] in the order of `sections`, each with its matching shortcuts; sections with none are left out
+// [{ name, items }] in the order of `sections`, each with its matching shortcuts; sections with none are left out, and
+// a heading used twice in the file gives one section
 function grouped(items, sections, query) {
     const hits = filtered(items, query, "shortcuts");
     const out = [];
+    const seen = new Set();
     for (const name of Array.prototype.slice.call(sections || [])) {
+        if (seen.has(name)) continue;
+        seen.add(name);
         const mine = hits.filter(it => (it.section || "") === name);
         if (mine.length > 0) out.push({ name: name, items: mine });
     }

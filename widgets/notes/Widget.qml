@@ -7,10 +7,13 @@ import "../../core"
 // search, pins and the list; its pop-out button moves the note to the instance's window. Each bar has its own Widget;
 // the bars of one instance share a NotesCore (NotesHub), which holds the notes, the note of the dropdown and of the
 // window, and what happens on start (see there). Opening this dropdown closes another bar's.
+// The switch at the dropdown's top left (ViewSwitch) picks its view: the notes, Commands (CommandsPane) or Shortcuts
+// (ShortcutsPane), each kept in a Markdown file (ListStore). The view picked is the instance's (NotesCore.view), so every
+// bar's dropdown opens on it, also after a restart.
 // - Keys and tests: `quickshell ipc -p <dock> call dock toggle notes` closes the instance's open dropdown, on whichever
 //   bar, or else opens this one with the editor focused (the call reaches only the Widget loaded last);
 //   `... call dock action notes "<command>"` runs NotesCore.action(): `new <title>`, `open <title>`, `pin <title>`,
-//   `trash <title>`, `search <query>`, `popout`.
+//   `trash <title>`, `search <query>`, `popout`, `view <notes|commands|shortcuts>`.
 Tile {
     id: w
     implicitWidth: Theme.tileHeight
@@ -36,11 +39,26 @@ Tile {
         core.dropBuf.recheck();
         // a key or space set while it was closed
         core.store.checkAnytype();
-        pane.focusEditor();
+        w.showView();
     }
     function focusEditor() {
         pane.focusEditor();
     }
+    // the view the dropdown shows: its list read again, its keys in (the note's editor, or the list's search)
+    readonly property string view: core ? core.view : "notes"
+    function showView() {
+        if (!core || !pop.open) return;
+        if (w.view === "commands") {
+            core.commands.reload();
+            commandsPane.focusSearch();
+        } else if (w.view === "shortcuts") {
+            core.shortcuts.reload();
+            shortcutsPane.focusSearch();
+        } else {
+            pane.focusEditor();
+        }
+    }
+    onViewChanged: Qt.callLater(w.showView)
     function action(arg) {
         if (core) core.action(arg);
     }
@@ -82,9 +100,20 @@ Tile {
         panelWidth: 640
         panelHeight: 440
         onOpenChanged: if (!open && w.core) w.core.dropBuf.flush()
+        ViewSwitch {
+            x: 12
+            y: 13
+            z: 2
+            current: w.view
+            onPicked: v => {
+                if (w.core) w.core.setView(v);
+            }
+        }
         NotesPane {
             id: pane
             anchors.fill: parent
+            visible: w.view === "notes"
+            listTop: 40
             store: w.core ? w.core.store : null
             buffer: w.core ? w.core.dropBuf : null
             cursors: w.core ? w.core.cursors : ({})
@@ -93,6 +122,20 @@ Tile {
             onOpenRequested: title => w.core.open(title)
             onPageOpened: p => w.core.dropPage = p
             onPopOutRequested: w.core.popOut()
+        }
+        CommandsPane {
+            id: commandsPane
+            anchors.fill: parent
+            visible: w.view === "commands"
+            store: w.core ? w.core.commands : null
+            // its focus grab would keep the keys from the new terminal
+            onLaunched: pop.open = false
+        }
+        ShortcutsPane {
+            id: shortcutsPane
+            anchors.fill: parent
+            visible: w.view === "shortcuts"
+            store: w.core ? w.core.shortcuts : null
         }
     }
 }

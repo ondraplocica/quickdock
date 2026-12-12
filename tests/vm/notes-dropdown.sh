@@ -248,6 +248,8 @@ EOF
 }
 # at <x> <y> (dropdown pixels at scale 1) -> screen coordinates inside the dropdown at dx, dy
 at() { python3 -c "import sys; s = float(sys.argv[5]); print(round(int(sys.argv[1]) + float(sys.argv[3]) * s), round(int(sys.argv[2]) + float(sys.argv[4]) * s))" "$dx" "$dy" "$1" "$2" "$s"; }
+# the room above the dropdown's search field, where its view switch sits (Widget.qml: NotesPane's listTop)
+lt=40
 # scaled <n> -> round(n * dropScale)
 scaled() { python3 -c "import sys; print(round(float(sys.argv[1]) * float(sys.argv[2])))" "$1" "$s"; }
 
@@ -375,8 +377,8 @@ park
 sleep 1
 shot list1
 if [ $geo = 1 ]; then
-    lw=$(scaled 180) lh=$(scaled 376)
-    read -r lx ly < <(at 12 52)
+    lw=$(scaled 180) lh=$(scaled $((376 - lt)))
+    read -r lx ly < <(at 12 $((52 + lt)))
     before=$(img ocr list0 "$lx" "$ly" "$lw" "$lh" | tr 'A-Z' 'a-z')
     after=$(img ocr list1 "$lx" "$ly" "$lw" "$lh" | tr 'A-Z' 'a-z')
     if [[ $before != *scratch* || $before != *shop* ]]; then fail "search" "the list before the search reads [$before]"
@@ -626,7 +628,7 @@ badge() {
 }
 row() {
     local x y
-    read -r x y < <(at 12 "$2")
+    read -r x y < <(at 12 $(($2 + lt)))
     img ocr "$1" "$x" "$y" "$(scaled 180)" "$(scaled "$3")" | tr 'A-Z' 'a-z'
 }
 crumb() {
@@ -742,7 +744,7 @@ fi
 # buttons Open in Anytype and Copy all. Keys change nothing: not the page, not a note. Copy all copies the Markdown.
 read -r hx hy hw hh < <(echo "$(at 204 12) $(scaled 424) $(scaled 32)")
 if [ $atok = 1 ] && [[ $t =~ \|\ spike ]]; then
-    read -r ax ay < <(at 100 142)
+    read -r ax ay < <(at 100 $((142 + lt)))
     click "$ax" "$ay"
     sleep 2
     park
@@ -800,7 +802,7 @@ sleep 1.5
 r 'Q toggle notes' > /dev/null
 sleep 2
 if [ $geo = 1 ]; then
-    read -r nx ny < <(at 100 72)
+    read -r nx ny < <(at 100 $((72 + lt)))
     click "$nx" "$ny"
     sleep 1
     key -- "ok"
@@ -1316,7 +1318,7 @@ else
     if [ -z "${dh:-}" ]; then
         fail "a later bar shows the search" "no dropdown opened"
     else
-        read -r qx qy < <(at 12 12)
+        read -r qx qy < <(at 12 $((12 + lt)))
         q=$(img ocr late1 "$qx" "$qy" "$(scaled 180)" "$(scaled 32)" | tr 'A-Z' 'a-z')
         if [[ $q == *eggs* ]]; then pass "a later bar shows the search"; else fail "a later bar shows the search" "the field reads [$q]"; fi
     fi
