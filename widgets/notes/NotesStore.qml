@@ -126,8 +126,7 @@ Item {
                     d.add(o.title);
                 }
                 store.refresh();
-                if (cb) cb(o && o.ok ? o.title : "");
-                done();
+                try { if (cb) cb(o && o.ok ? o.title : ""); } finally { done(); }
             });
         });
     }
@@ -476,8 +475,7 @@ Item {
                 }
             };
             const finish = result => {
-                if (cb) cb(result);
-                done();
+                try { if (cb) cb(result); } finally { done(); }
             };
             const refuse = () => {
                 hold(false);

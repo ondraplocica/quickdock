@@ -186,6 +186,15 @@ check "held text, reopened" "error=Couldn't save unsaved=1 text=h1 dirty=true H.
     t() { [ "$(cat H.md)" = h1 ] && [ "$(Q unsaved 1)" = 0 ] && [ "$(Q dirty 1)" = false ]; }; W 100 t; chmod 700 "$P"
     echo "$a H.md=$(cat H.md) unsaved=$(Q unsaved 1) dirty=$(Q dirty 1) error=$(Q error 1)"')"
 
+# neither the pending folder nor the note takes the text: it goes to the runtime folder at once, not only on
+# destruction (a restart's SIGTERM skips that), and the commit writes it once the note can be written
+check "pending folder read-only, the runtime folder takes the text" "runtime=1 V.md=v1 runtime=0" "$(r 'printf v0 > V.md
+    Q open 1 V; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P" .; Q edit 1 v1; Q flush 1
+    t() { ls "$R" 2>/dev/null | grep -q "^$(K V)\..*\.json$"; }; W 30 t
+    a="runtime=$(ls "$R" 2>/dev/null | grep -c "^$(K V)\..*\.json$")"; chmod 700 "$P" .; Q flush 1
+    t() { [ "$(cat V.md)" = v1 ] && ! ls "$R" 2>/dev/null | grep -q "^$(K V)\..*\.json$"; }; W 100 t
+    echo "$a V.md=$(cat V.md) runtime=$(ls "$R" 2>/dev/null | grep -c "^$(K V)\..*\.json$")"')"
+
 # a failed commit of a note no longer open still counts, and is tried again until it lands
 check "notes folder read-only, switch" "error=Couldn't save unsaved=1 C.md=c1 error= unsaved=0" "$(r 'printf c0 > C.md
     Q open 1 C; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 .; Q edit 1 c1
