@@ -179,7 +179,8 @@ click() {   # click <x> <y>
 }
 # img <mode> <args...>: bars A B -> "<changed pixels> <w> <h>" of the largest change inside one bar; drop A B ->
 # "x y w h" (layout coordinates) of what changed outside the bars; crop A x y w h OUT; ocr A x y w h -> the text;
-# find A x y w h WORD -> "x y left" of the word (its middle and left edge)
+# ocr-r, ocr-g: the same, read from the red or green channel only (red text: ocr-r; light text on a red button:
+# ocr-g); find A x y w h WORD -> "x y left" of the word (its middle and left edge)
 img() {
     python3 - "$tmp" "$ox" "$oy" "$layers" "$@" <<'EOF'
 import difflib, os, subprocess, sys, tempfile
@@ -216,7 +217,8 @@ else:
     # tesseract on the area, dark text on white, three times the size: the text is what is brighter (on a dark theme)
     # than the middle between the background and the brightest pixel, which keeps a highlighted row's title
     x0, y0 = int(a[1]), int(a[2])
-    im = ImageOps.grayscale(load(a[0]).crop(box(*map(int, a[1:5]))))
+    im = load(a[0]).crop(box(*map(int, a[1:5])))
+    im = im.getchannel(mode[-1].upper()) if mode in ("ocr-r", "ocr-g") else ImageOps.grayscale(im)
     v = sorted(im.getdata())
     if v[len(v) // 2] > 128:
         im = ImageOps.invert(im)
@@ -226,7 +228,7 @@ else:
     im = im.resize((im.width * 3, im.height * 3), Image.LANCZOS)
     with tempfile.NamedTemporaryFile(suffix=".png") as f:
         im.save(f.name)
-        if mode == "ocr":
+        if mode != "find":
             out = subprocess.run(["tesseract", f.name, "-", "--psm", "6"], capture_output=True, text=True).stdout
             print(" ".join(out.split()))
         else:
@@ -605,7 +607,7 @@ sleep 1.5
 # at that y (dropdown pixels), read.
 atq='k=$(python3 ~/quickdock/scripts/accounts.py get anytype 2>/dev/null)
     atc() { curl -s -m 10 -H @<(printf "Authorization: Bearer %s\nAnytype-Version: 2025-11-08\n" "$k") "$@"; }
-    atpage() { atc -X POST -H "Content-Type: application/json" "http://localhost:31009/v1/search?limit=20" \
+    atpage() { atc -X POST -H "Content-Type: application/json" "http://127.0.0.1:31009/v1/search?limit=20" \
         -d "$(python3 -c "import json, sys; print(json.dumps({\"query\": sys.argv[1]}))" "$1")" |
         python3 -c "import json, sys
 for o in json.load(sys.stdin).get(\"data\") or []:
@@ -751,7 +753,7 @@ if [ $atok = 1 ] && [[ $t =~ \|\ spike ]]; then
     r 'wtype -k Return' > /dev/null
     sleep 2
     out=$(r "$atq"'; read -r sp id < <(atpage Spike)
-        atc "http://localhost:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
+        atc "http://127.0.0.1:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
 print(json.dumps(json.load(sys.stdin)[\"object\"][\"markdown\"].replace(\"   \\n\", \"\\n\")))"
         echo "notes with zzz: $(grep -l zzz "$M"/*.md 2>/dev/null | wc -l), Spike notes: [$(N=$M show "Spike notes")]"')
     # (what the editor shows: Copy all below copies it)
@@ -822,7 +824,7 @@ read -r sx2 sy2 _ < <(img find at3 "$hx" "$hy" "$hw" "$hh" Anytype)
 if [ $atok = 1 ] && [ -n "${sy2:-}" ] && [ "$out" = ok ]; then
     click "$sx2" "$sy2"
     out=$(r "$atq"'; for i in $(seq 40); do read -r sp id < <(atpage "'"$nm"'"); [ -n "$id" ] && break; sleep 0.5; done
-        [ -n "$id" ] && atc "http://localhost:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
+        [ -n "$id" ] && atc "http://127.0.0.1:31009/v1/spaces/$sp/objects/$id" | python3 -c "import json, sys
 print(json.dumps(json.load(sys.stdin)[\"object\"][\"markdown\"].replace(\"   \\n\", \"\\n\")))"
         N=$M; is "'"$nm"'" "# '"$nm"'\n- [ ] sent" && echo "note kept"')
     if [ "$out" = "$(printf '"- [ ] sent\\n"\nnote kept')" ]; then pass "send"; else fail "send" "[$out]"; fi
@@ -830,10 +832,36 @@ else
     fail "send" "no Send to Anytype button, or the note isn't on disk: [$out]"
 fi
 
-# --- not running: Anytype quits; a search lists the local matches and one error row; the settings say Not running.
-# Anytype then starts again.
+# --- send while Anytype is stopped: Anytype quits with the dropdown open on the note (so nothing asked Anytype since);
+# Send to Anytype shows the error in the button for 4 s, then goes, as Anytype isn't there to send to.
+# --- not running: a search lists the local matches and one error row; the settings say Not running. Anytype then
+# starts again.
 if [ $atok = 1 ]; then
     out=$(r "$atq"'; atquit; W 150 eval "[ \"\$(atstate)\" = not-running ]"; atstate')
+    h0="" h1="" h2=""
+    if [ -n "${sy2:-}" ]; then
+        park
+        sleep 0.5
+        shot at8
+        h0=$(img ocr at8 "$hx" "$hy" "$hw" "$hh" | tr 'A-Z' 'a-z')
+        click "$sx2" "$sy2"
+        sleep 1.5
+        park
+        sleep 0.3
+        shot at9
+        h1=$(img ocr-g at9 "$hx" "$hy" "$hw" "$hh" | tr 'A-Z' 'a-z')
+        sleep 4
+        shot at10
+        h2=$(img ocr at10 "$hx" "$hy" "$hw" "$hh" | tr 'A-Z' 'a-z')
+    fi
+    # (after the click: the button names Anytype, but isn't Send to Anytype; tesseract reads words a letter off at
+    # times, Anytype as "anytypa" too)
+    if [ "$out" = not-running ] && [[ $h0 == *"send to anyty"* && $h1 == *anyty* && $h1 != *"send to"* &&
+        $h2 == *"send me"* && $h2 != *anyty* ]]; then
+        pass "send while Anytype is stopped"
+    else
+        fail "send while Anytype is stopped" "state [$out], the header [${h0:-}], after the click [$h1], 5 s on [$h2]"
+    fi
     r 'Q action notes "search x"' > /dev/null
     sleep 0.5
     r 'Q action notes "search Spike"' > /dev/null
@@ -862,6 +890,45 @@ if [ $atok = 1 ]; then
     [ "$out" = ok ] || fail "Anytype starts again" "at-status: [$out]"
     r "hyprctl dispatch workspace $ws > /dev/null" > /dev/null
     sleep 1
+fi
+
+# --- space not found: a space for new pages that Anytype doesn't have (deleted, or another account's) hides Send to
+# Anytype, and the settings say Space not found
+if [ $atok = 1 ]; then
+    r 'python3 -c "import json, sys
+c = json.load(open(sys.argv[1]))
+c.setdefault(\"widgetConfig\", {}).setdefault(\"notes\", {})[\"anytypeSpace\"] = \"bafyreinotaspace.0000\"
+s = json.dumps(c, indent=2) + \"\\n\"
+with open(sys.argv[1], \"r+\") as f:
+    f.truncate(0)
+    f.write(s)" "$CFG"' > /dev/null
+    sleep 2
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    r 'Q toggle notes' > /dev/null
+    sleep 1
+    r "Q action notes \"open $nm\"" > /dev/null
+    sleep 3
+    park
+    sleep 0.5
+    shot at11
+    head=$(img ocr at11 "$hx" "$hy" "$hw" "$hh" | tr 'A-Z' 'a-z')
+    r 'Q closeAll' > /dev/null
+    sleep 1.5
+    r 'Q config notes' > /dev/null
+    sleep 4
+    park
+    sleep 0.5
+    read -r sx sy sw sh < <(setwin)
+    shot set5
+    t5="$(badge set5) | $(img ocr-r set5 "$((sx + 584))" "$((sy + 170))" 700 210 | tr 'A-Z' 'a-z')"
+    r 'hyprctl dispatch closewindow "title:^quickdock settings\$" > /dev/null' > /dev/null
+    sleep 1.5
+    if [[ $head == *"send me"* && $head != *anyty* && $t5 == *connected*"|"*"space not found"* ]]; then
+        pass "space not found"
+    else
+        fail "space not found" "the header [$head], the settings [$t5]"
+    fi
 fi
 # as before: no search, no space for new pages, none of these notes, the dropdown open on Moved
 r 'Q action notes search' > /dev/null

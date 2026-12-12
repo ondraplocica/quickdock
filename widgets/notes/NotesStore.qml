@@ -36,10 +36,13 @@ import "notes.js" as N
 // - Pins: widgetConfig.<instanceId>.pinned, a list of titles, saved with Dock.saveWidget. Rename and trash keep it in
 //   step.
 // - Anytype (notes.py at-*, which reads the key from its credential file): with a query, the search of Anytype's pages
-//   runs beside the local one, one request at a time; a query typed meanwhile runs once the answer is in, and only the
-//   answer for the query in the field counts. `anytype` holds its pages, `anytypeError` the text of its error row:
-//   none at all without a key (no Anytype section). `anytypeOn`: the last Anytype call got through (checked on start
-//   and when a view opens), so a note can be sent to anytypeSpace. Nothing here changes a page that is there already.
+//   runs beside the local one, one request at a time; a query typed meanwhile runs once the answer is in. `anytype`
+//   holds its pages and `anytypeError` the text of its error row, both only while the answer in is for the query in the
+//   field: none at all without a key (no Anytype section). `anytypeOn`: the last Anytype call got through.
+//   checkAnytype() (on start, and by the views when one opens or comes forward) asks for Anytype's spaces; only the
+//   newest check counts. `canSend`: Anytype takes the key and anytypeSpace is one of its spaces, so a note can be sent
+//   there; a send that fails checks again. One send per note at a time (`sending`). Nothing here changes a page that is
+//   there already.
 Item {
     id: store
     // absolute, no trailing "/"; "" while the owner's config isn't in (nothing is read until then)
@@ -56,10 +59,14 @@ Item {
     // the Anytype space new pages go to (widgetConfig.<instanceId>.anytypeSpace), "" for none
     property string anytypeSpace: ""
     // the Anytype pages that match query: [{ id, space, name, type, snippet }], newest change first ([] for none)
-    readonly property var anytype: query.trim() === "" ? [] : d.atFound
+    readonly property var anytype: query.trim() !== "" && d.atFor === query.trim() ? d.atFound : []
     // the Anytype section's error row ("" for none)
-    readonly property string anytypeError: query.trim() === "" ? "" : d.atError
+    readonly property string anytypeError: query.trim() !== "" && d.atFor === query.trim() ? d.atError : ""
     readonly property bool anytypeOn: d.atState === "ok"
+    // a note can go to anytypeSpace: Anytype takes the key, and had that space when last asked
+    readonly property bool canSend: anytypeOn && anytypeSpace !== "" && d.atSpaces.indexOf(anytypeSpace) >= 0
+    // the titles of the notes being sent to Anytype now
+    readonly property var sending: d.sending
     // the local matches for query, in the same order ([] for an empty query)
     readonly property var found: {
         const q = query.trim();
@@ -171,10 +178,17 @@ Item {
             store.refresh();
         });
     }
-    // Whether Anytype takes the key now (anytypeOn).
+    // Whether Anytype takes the key now (anytypeOn), and its spaces (canSend). Only the newest check counts.
     function checkAnytype() {
-        d.run(["at-status"], null, o => {
-            if (o && o.ok) d.atState = o.state;
+        const n = ++d.atChecks;
+        d.run(["at-spaces"], null, o => {
+            if (n !== d.atChecks) return;
+            if (o && o.ok && Array.isArray(o.spaces)) {
+                d.atSpaces = o.spaces.map(x => String(x.id));
+                d.atState = "ok";
+            } else {
+                d.atSeen(o);
+            }
         });
     }
     // An Anytype page: cb({ name, markdown }), or cb({ error }) with the error's text.
@@ -185,29 +199,37 @@ Item {
         });
     }
     // A new Anytype page in anytypeSpace with the note's title and text (a buffer's, else the file's); the note stays.
-    // cb("") once it is made, else cb(the error's text).
+    // cb("") once it is made, else cb(the error's text). While the note is being sent already: false, and no cb.
     function sendToAnytype(title, cb) {
         const folder = store.folder, space = store.anytypeSpace, t = String(title);
-        const done = e => {
-            if (cb) cb(e);
-        };
+        if (d.sending.indexOf(t) >= 0) return false;
         if (folder === "" || t === "" || space === "") {
-            done("Anytype error");
-            return;
+            if (cb) cb("Anytype error");
+            return true;
         }
-        const create = text => d.run(["at-create"], { space: space, name: t, body: text }, o => {
+        // an array, never an object's keys: see NoteBuffer's saves
+        d.sending = d.sending.concat([t]);
+        // cb first: what the answer says about the key can hide the view's Send button, which shows the result
+        const done = (e, o) => {
+            d.sending = d.sending.filter(x => x !== t);
+            if (cb) cb(e);
+            if (o === undefined) return;
             d.atSeen(o);
-            done(d.atText(o, true));
-        });
+            // the space may be gone, or Anytype stopped
+            if (!o || !o.ok) store.checkAnytype();
+        };
+        const create = text => d.run(["at-create"], { space: space, name: t, body: text },
+            o => done(d.atText(o, true), o));
         const b = store.buffers.find(x => x && x.title === t && d.norm(x.folder) === folder && x.ready);
         if (b) {
             create(b.text);
-            return;
+            return true;
         }
         d.run(["read", folder], { title: t }, o => {
             if (o && o.ok) create(String(o.text));
             else done("Couldn't open");
         });
+        return true;
     }
     // every buffer saves now (Dock's closeAll, which a restart runs first)
     function flushAll() {
@@ -236,12 +258,12 @@ Item {
         d.foundFor = "";
         d.atFound = [];
         d.atError = "";
+        d.atFor = "";
     }
     onViewOpenChanged: {
         if (!viewOpen) return;
         d.refused = false;
         store.refresh();
-        store.checkAnytype();
     }
     // a refused change waited for this
     onUnsavedChanged: if (unsaved === 0) d.refused = false
@@ -270,8 +292,12 @@ Item {
         property string listError
         property var atFound: []            // the Anytype pages of the newest answer
         property string atError             // its error row
+        property string atFor               // the query it answers
         // what the last Anytype answer said about the key: "ok", "no-key", "not-running", "bad-key"; "" for none yet
         property string atState
+        property var atSpaces: []           // the ids of Anytype's spaces, as the last check that got them said
+        property int atChecks
+        property var sending: []
         property bool atBusy                // an Anytype search runs
         property bool atAgain               // the query changed meanwhile
         property bool busy
@@ -373,10 +399,9 @@ Item {
             d.run(["at-search"], { query: q }, o => {
                 d.atBusy = false;
                 d.atSeen(o);
-                if (q === store.query.trim()) {
-                    d.atFound = o && o.ok && Array.isArray(o.results) ? o.results : [];
-                    d.atError = d.atText(o, false);
-                }
+                d.atFound = o && o.ok && Array.isArray(o.results) ? o.results : [];
+                d.atError = d.atText(o, false);
+                d.atFor = q;
                 if (d.atAgain) d.atSearch();
             });
         }
@@ -389,13 +414,18 @@ Item {
             if (e === "not-running") return "Anytype isn't running";
             if (e === "bad-key") return "Anytype key rejected";
             if (e === "rate-limit") return "Anytype is busy, try again";
+            if (e === "too-big") return "Couldn't open";
             return e === "no-key" && !always ? "" : "Anytype error";
         }
 
-        // what an answer says about the key
+        // what an answer says about the key; Anytype taking it again is asked for its spaces
         function atSeen(o) {
-            if (o && o.ok) d.atState = "ok";
-            else if (o && ["no-key", "not-running", "bad-key"].indexOf(o.error) >= 0) d.atState = o.error;
+            if (o && o.ok) {
+                if (d.atState !== "ok") store.checkAnytype();
+                d.atState = "ok";
+            } else if (o && ["no-key", "not-running", "bad-key"].indexOf(o.error) >= 0) {
+                d.atState = o.error;
+            }
         }
 
         // our own changes show in the list and the search's matches at once

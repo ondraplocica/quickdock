@@ -41,6 +41,8 @@ FloatingWindow {
         page: win.owner ? win.owner.winPage : null
         onOpenRequested: title => win.owner.openInWindow(title)
         onPageOpened: p => win.owner.winPage = p
+        // Anytype is asked again each time the window comes forward: a key or space set meanwhile shows at once
+        Window.onActiveChanged: if (Window.active && win.owner) win.owner.store.checkAnytype()
     }
     Component.onCompleted: pane.focusEditor()
 }
