@@ -119,6 +119,8 @@ test("a program names an app only when it is the app's own and no other entry ha
     assert.equal(s.entryForProgram(entries, "/bin/sh"), null);            // a shell runs anything
     assert.equal(s.entryForProgram(entries, "/usr/bin/python3"), null);   // so does an interpreter
     assert.equal(s.entryForProgram(entries, "/usr/bin/python3.13"), null);
+    for (const runner of ["prime-run", "gamemoderun", "electron", "electron33", "node22", "java21", "bwrap", "firejail"])
+        assert.equal(s.entryForProgram(entries.concat([e("one", runner, "app")]), runner), null, runner);
     assert.equal(s.entryForProgram(entries, "browser"), null);            // two entries start it
     assert.equal(s.entryForProgram(entries, "/usr/bin/other"), null);
     assert.equal(s.entryForProgram(entries, ""), null);
