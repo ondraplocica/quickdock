@@ -241,12 +241,305 @@ def cmd_read(kind, path):
     out({"ok": True, "hash": hashlib.md5(data).hexdigest(), "items": res["items"], "sections": res["sections"]})
 
 
+# ---------------------------------------------------------------- editing
+
+def runtime_dir():
+    r = os.environ.get("XDG_RUNTIME_DIR", "")
+    return r if r.startswith("/") else os.path.join(os.path.expanduser("~"), ".local", "state")
+
+
+def private_dir(path):
+    """Makes path (and missing parents) with mode 0700; an existing path is set to 0700. Raises Fail("io")."""
+    try:
+        missing = []
+        p = path
+        while p and not os.path.isdir(p):
+            missing.append(p)
+            p = os.path.dirname(p)
+        for d in reversed(missing):
+            os.mkdir(d, 0o700)
+        os.chmod(path, 0o700)
+    except OSError:
+        raise Fail("io")
+
+
+class Locked:
+    """flock on the path's lock file under the runtime dir, held while the with-block runs."""
+    def __init__(self, path):
+        self.path = path
+        self.fd = -1
+
+    def __enter__(self):
+        d = os.path.join(runtime_dir(), "quickdock", "lists")
+        private_dir(d)
+        name = hashlib.md5(self.path.encode()).hexdigest() + ".lock"
+        try:
+            self.fd = os.open(os.path.join(d, name), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        except OSError:
+            raise Fail("io")
+        return self
+
+    def __exit__(self, *exc):
+        if self.fd >= 0:
+            os.close(self.fd)
+        return False
+
+
+def one_line(v):
+    return " ".join(str(v or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+
+
+def text_lines(v):
+    """The lines of a multi-line field, blank lines at both ends dropped."""
+    lines = [t.rstrip() for t in str(v or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+def command_block(item, nl):
+    """A command item in the widget's form, as lines with nl endings."""
+    cmd = text_lines(item.get("command"))
+    if not cmd:
+        raise Fail("bad-item")
+    name = one_line(item.get("name"))
+    if not name:
+        name = next(t for t in cmd if t.strip()).strip()[:80]
+    command = "\n".join(cmd)
+    run = max((len(m) for m in re.findall(r"`+", command)), default=0)
+    fence = "`" * max(3, run + 1)
+    lines = ["## " + name, "", fence + "sh"] + cmd + [fence]
+    expl = [ESCAPE.sub(r"\1\\\2", t) for t in text_lines(item.get("explanation"))]
+    if expl:
+        lines += [""] + expl
+    return [t + nl for t in lines]
+
+
+def shortcut_text(item):
+    """A shortcut line's text in the widget's form, "- keys: action"."""
+    keys, action = one_line(item.get("keys")).replace("`", "").strip(), one_line(item.get("action"))
+    if not keys or not action or ": " in keys:
+        raise Fail("bad-item")
+    for combo in keys.split(", "):
+        if not all(k.strip() for k in combo.split("+")):
+            raise Fail("bad-item")
+    return "- " + keys + ": " + action
+
+
+def find(cands, raw, at):
+    """The candidate (raw, at, ...) whose raw equals raw, the nearest to at among several. Raises Fail("changed")."""
+    try:
+        at = int(at)
+    except (TypeError, ValueError):
+        at = 0
+    same = [c for c in cands if c[0] == raw]
+    if not same:
+        raise Fail("changed")
+    return min(same, key=lambda c: abs(c[1] - at))
+
+
+def insert(lines, i, new, nl):
+    """new lines in at i; the line before gets a line ending first if it has none."""
+    if i > 0 and not lines[i - 1].endswith("\n"):
+        lines[i - 1] += nl
+    lines[i:i] = new
+
+
+def blank(line):
+    return not content(line).strip()
+
+
+def add_command(lines, item, nl):
+    block = command_block(item, nl)
+    sp = spans(lines)
+    if sp:
+        first = sp[0][0]
+        new = block + [nl]
+        if first > 0 and not blank(lines[first - 1]):
+            new = [nl] + new
+        insert(lines, first, new, nl)
+        return
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += nl
+    if lines and not blank(lines[-1]):
+        lines.append(nl)
+    lines += block
+
+
+def command_span(lines, req):
+    cands = [("".join(lines[s:e]), s, e) for s, e in spans(lines)]
+    _, s, e = find(cands, req.get("raw"), req.get("at"))
+    return s, e
+
+
+def update_command(lines, req, nl):
+    block = command_block(req.get("item") or {}, nl)
+    s, e = command_span(lines, req)
+    k, trailing = e - 1, []
+    while k > s and blank(lines[k]):
+        trailing.insert(0, lines[k])
+        k -= 1
+    lines[s:e] = block + trailing
+
+
+def delete_command(lines, req, nl):
+    s, e = command_span(lines, req)
+    del lines[s:e]
+
+
+def add_shortcut(lines, item, nl):
+    line = shortcut_text(item) + nl
+    section = one_line(item.get("section"))
+    heads, _ = structure(lines)
+    starts = [i for i, h in enumerate(heads) if h]
+    ats = [it["at"] for it in parse("shortcuts", "".join(lines))["items"]]
+    if section == "":
+        first = starts[0] if starts else len(lines)
+        loose = [a for a in ats if a < first]
+        if loose:
+            insert(lines, loose[-1] + 1, [line], nl)
+        elif starts:
+            insert(lines, first, ([nl] if first > 0 and not blank(lines[first - 1]) else []) + [line, nl], nl)
+        else:
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += nl
+            if lines and not blank(lines[-1]) and shortcut_of(content(lines[-1])) is None:
+                lines.append(nl)
+            lines.append(line)
+        return
+    h = next((i for i in starts if heading(content(lines[i])) == section), None)
+    if h is None:
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += nl
+        if lines and not blank(lines[-1]):
+            lines.append(nl)
+        lines += ["## " + section + nl, nl, line]
+        return
+    end = next((i for i in starts if i > h), len(lines))
+    inside = [a for a in ats if h < a < end]
+    if inside:
+        insert(lines, inside[-1] + 1, [line], nl)
+        return
+    pos, new = h + 1, [line]
+    if pos < len(lines) and blank(lines[pos]):
+        pos += 1
+    else:
+        new = [nl] + new
+    if pos < len(lines) and not blank(lines[pos]):
+        new = new + [nl]
+    insert(lines, pos, new, nl)
+
+
+def shortcut_at(lines, req):
+    items = parse("shortcuts", "".join(lines))["items"]
+    _, at, it = find([(it["raw"], it["at"], it) for it in items], req.get("raw"), req.get("at"))
+    return at, it
+
+
+def update_shortcut(lines, req, nl):
+    item = req.get("item") or {}
+    text = shortcut_text(item)
+    at, it = shortcut_at(lines, req)
+    if one_line(item.get("section")) == it["section"]:
+        old = lines[at]
+        lines[at] = text + old[len(content(old)):]
+        return
+    del lines[at]
+    add_shortcut(lines, item, nl)
+
+
+def delete_shortcut(lines, req, nl):
+    at, _ = shortcut_at(lines, req)
+    del lines[at]
+
+
+EDITS = {("add", "commands"): lambda lines, req, nl: add_command(lines, req.get("item") or {}, nl),
+         ("update", "commands"): update_command, ("delete", "commands"): delete_command,
+         ("add", "shortcuts"): lambda lines, req, nl: add_shortcut(lines, req.get("item") or {}, nl),
+         ("update", "shortcuts"): update_shortcut, ("delete", "shortcuts"): delete_shortcut}
+
+
+def stdin_json():
+    try:
+        req = json.loads(sys.stdin.readline() or "null")
+    except ValueError:
+        raise Fail("usage")
+    if not isinstance(req, dict):
+        raise Fail("usage")
+    return req
+
+
+def write(path, data, mode):
+    """data to path through a temp file in its folder (fsync, os.replace), with mode; the folder made 0700 if missing."""
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        private_dir(folder)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix="." + os.path.basename(path) + ".", suffix=".tmp")
+    except OSError:
+        raise Fail("io")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            os.fchmod(f.fileno(), mode)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise Fail("io")
+    try:
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+
+
+def cmd_edit(op, kind, path):
+    req = stdin_json()
+    with Locked(path):
+        data = load(path)
+        if data is None:
+            if op != "add":
+                raise Fail("changed")
+            bom, body, mode = "", "", 0o600
+        else:
+            bom, body = decode(data)
+            if not os.access(path, os.W_OK):
+                raise Fail("read-only")
+            try:
+                mode = stat.S_IMODE(os.lstat(path).st_mode)
+            except OSError:
+                raise Fail("io")
+        lines = split_lines(body)
+        nl = next(("\r\n" if t.endswith("\r\n") else "\n" for t in lines if t.endswith("\n")), "\n")
+        EDITS[(op, kind)](lines, req, nl)
+        new = (bom + "".join(lines)).encode("utf-8")
+        if new == data:
+            out({"ok": True})
+        if len(new) > LIMIT:
+            raise Fail("too-big")
+        write(path, new, mode)
+    out({"ok": True})
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv):
     try:
         if len(argv) == 3 and argv[0] == "read" and argv[1] in KINDS:
             cmd_read(argv[1], os.path.abspath(argv[2]))
+        if len(argv) == 3 and argv[0] in ("add", "update", "delete") and argv[1] in KINDS:
+            cmd_edit(argv[0], argv[1], os.path.abspath(argv[2]))
         out({"ok": False, "error": "usage"})
     except Fail as e:
         out({"ok": False, "error": e.error})
