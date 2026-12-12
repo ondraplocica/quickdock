@@ -133,9 +133,6 @@ c = json.load(open(sys.argv[1]))
 u = max(0.7, min(1.6, c.get(\"scale\") or 1))
 print(max(0.7, min(1.8, c[\"dropdownScale\"] if \"dropdownScale\" in c else u)))" "$CFG"')
 shot() { "$VM" shot "$tmp/$1.png"; }
-click() {   # click <x> <y>: the pointer there (layout coordinates), then a left click; it stays there
-    r "hyprctl dispatch movecursor $1 $2 > /dev/null; sleep 0.3; sudo -n ydotool click 0xC0 > /dev/null"
-}
 # img <mode> <args...>: drop A B -> "x y w h" (layout coordinates) of what changed outside the bars; ocr A x y w h ->
 # the text; find A WORD -> "x y left" of the word inside the bars; findin A x y w h WORD -> the same inside that area;
 # crop A x y w h OUT;

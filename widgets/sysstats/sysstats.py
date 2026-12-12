@@ -21,8 +21,9 @@ quit on its own), so closing it is no error.
 
 Apps are the direct children of the user manager's app.slice: app[-<launcher>]-<id>-<random>.scope (a desktop entry's
 app, as systemd's desktop-environment naming has it: app-org.gnome.Nautilus-4242.scope, app-flatpak-<id>-<n>.scope,
-app-Hyprland-firefox-a1b2c3d4.scope; a `-` inside the id is escaped as \x2d, so a bare `-` before the id ends a
-launcher), run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and services. Figures come from processes, not cgroups:
+app-Hyprland-firefox-a1b2c3d4.scope; the launcher goes when it is a known one or the desktop's own name
+($XDG_CURRENT_DESKTOP), since not every launcher escapes a `-` inside the id as \x2d: app-ghostty-surface-transient-
+<pid>.scope is the id ghostty-surface-transient), run-*.scope (started by the dock's Dock.launch, through systemd-run), app-<name>.slice and services. Figures come from processes, not cgroups:
 - Chromium and Electron apps move only their main process into their own scope; their renderers stay where the app was
   started (a run-*.scope, or Hyprland's session-N.scope). A process outside app.slice counts for the app of its nearest
   ancestor inside it, and a run-p<PID>-*.scope whose process <PID> moved to an app-* scope joins that app's row.
@@ -34,7 +35,7 @@ Rows whose units name the same desktop entry merge. Processes of other users, an
 "other": used memory (MemTotal - MemAvailable) minus the rows.
 
 Test seams: QUICKDOCK_PROC_ROOT (default /proc), QUICKDOCK_CGROUP_ROOT (/sys/fs/cgroup), QUICKDOCK_SYSTEMCTL
-(systemctl), QUICKDOCK_UID (the real uid). State lives in $XDG_RUNTIME_DIR/quickdock/: sysstats-cpu.json (the last
+(systemctl), QUICKDOCK_UID (the real uid), QUICKDOCK_PPID (the dock's pid: the helper's parent; 0 for none). State lives in $XDG_RUNTIME_DIR/quickdock/: sysstats-cpu.json (the last
 CPU readings) and sysstats-lowered.json (the scopes this helper lowered).
 """
 import json, os, re, subprocess, sys, tempfile, time
@@ -43,6 +44,7 @@ PROC = os.environ.get("QUICKDOCK_PROC_ROOT", "/proc")
 CGROUP = os.environ.get("QUICKDOCK_CGROUP_ROOT", "/sys/fs/cgroup")
 SYSTEMCTL = os.environ.get("QUICKDOCK_SYSTEMCTL", "systemctl")
 UID = int(os.environ.get("QUICKDOCK_UID", os.getuid()))
+PPID = int(os.environ.get("QUICKDOCK_PPID", os.getppid()))
 STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % UID, "quickdock")
 CPU_FILE = os.path.join(STATE, "sysstats-cpu.json")
 LOWERED_FILE = os.path.join(STATE, "sysstats-lowered.json")
@@ -50,7 +52,11 @@ MANAGER = "/user.slice/user-%d.slice/user@%d.service" % (UID, UID)
 APP_SLICE = MANAGER + "/app.slice"
 DEFAULT_WEIGHT = 100
 
-SCOPE_RE = re.compile(r"^(?:app-(?P<app>.+)-[^-]+|run-.+)\.scope$")
+SCOPE_RE = re.compile(r"(?:app-(?P<app>.+)-[^-]+|run-.+)\.scope")
+UNIT_CHARS = re.compile(r"[A-Za-z0-9:_.@\\-]+")       # a unit name: no glob, no space, no line break
+LAUNCHERS = {"flatpak", "gnome", "kde", "plasma", "xfce", "lxqt", "mate", "cinnamon", "budgie", "cosmic", "hyprland",
+             "sway", "niri", "river", "wayfire", "labwc", "uwsm", "app2unit"} | \
+    {d.lower() for d in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":") if d}
 RUN_RE = re.compile(r"^run-p(?P<pid>\d+)-.*\.scope$")
 FRESH = 10                  # seconds: an older CPU reading counts as none
 
@@ -84,9 +90,10 @@ def unescape(name):
 
 def desktop_id(unit):
     """The desktop-entry id a unit name carries, or ""."""
-    m = SCOPE_RE.match(unit)
+    m = SCOPE_RE.fullmatch(unit)
     if m and m.group("app"):
-        return unescape(m.group("app").split("-", 1)[-1])          # without a launcher
+        first, _, rest = m.group("app").partition("-")
+        return unescape(rest if rest and first.lower() in LAUNCHERS else m.group("app"))
     if unit.startswith("app-") and unit.endswith(".slice"):
         return unescape(unit[4:-6])
     return ""
@@ -94,7 +101,7 @@ def desktop_id(unit):
 
 def is_scope(unit):
     """A transient app scope: the only units Close and Lower act on."""
-    return bool(SCOPE_RE.match(unit)) and "/" not in unit and unit not in (".", "..")
+    return bool(SCOPE_RE.fullmatch(unit)) and bool(UNIT_CHARS.fullmatch(unit))
 
 
 def unit_of(cgroup):
@@ -234,7 +241,7 @@ def lowered_record():
 def self_units(self_cgroup):
     """The units that count as the dock's own: --self, and those of the helper's parent (the dock) and its ancestors."""
     out = {unit_of(self_cgroup)} if self_cgroup else set()
-    pid, seen = os.getppid(), set()
+    pid, seen = PPID, set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
         cg, stat = read(os.path.join(PROC, str(pid), "cgroup")), read(os.path.join(PROC, str(pid), "stat"))
