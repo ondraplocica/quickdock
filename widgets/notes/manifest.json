@@ -1,11 +1,14 @@
 {
   "id": "notes",
   "name": "Notes",
-  "description": "Markdown notes in a folder (~/.local/share/quickdock/notes by default): search, checkboxes, pins",
-  "version": "0.2.0",
+  "description": "Markdown notes in a folder (~/.local/share/quickdock/notes by default): search, checkboxes, pins; commands and shortcuts",
+  "version": "0.3.0",
   "icon": "sticky_note_2",
   "settings": true,
   "options": [
-    {"key": "folder", "type": "path", "label": "Notes folder", "default": "~/.local/share/quickdock/notes"}
+    {"key": "folder", "type": "path", "label": "Notes folder", "default": "~/.local/share/quickdock/notes"},
+    {"key": "commandsFile", "type": "path", "label": "Commands file", "default": "~/.local/share/quickdock/commands.md"},
+    {"key": "shortcutsFile", "type": "path", "label": "Shortcuts file", "default": "~/.local/share/quickdock/shortcuts.md"},
+    {"key": "terminal", "type": "string", "label": "Terminal", "placeholder": "ghostty -e"}
   ]
 }
