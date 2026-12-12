@@ -15,7 +15,8 @@ import "../../core"
 // Picking one reads the page and asks the owner to show it (pageOpened); while `page` is set, the editor shows it
 // read-only with no buffer, the title field holds its name, and the header has Open in Anytype and Copy all. The buffer
 // keeps its note meanwhile. Picking a note, also the one the buffer is on, asks the owner for it, which ends the page.
-// A note's header has Send to Anytype while Anytype takes the key and a space for new pages is chosen.
+// A note's header has Send to Anytype while the store can send (Anytype takes the key and has the space for new pages),
+// and while a send of the note runs or shows how it went.
 Item {
     id: pane
     property NotesStore store: null
@@ -77,8 +78,9 @@ Item {
         return items.concat(head, store.anytype.map(r => Object.assign({ kind: "page" }, r)));
     }
     readonly property bool pinned: !!store && Array.prototype.indexOf.call(store.pinned || [], title) >= 0
-    readonly property string error: d.pageError !== "" ? d.pageError
-        : buffer && buffer.error !== "" ? buffer.error : store ? store.error : ""
+    // a note that couldn't be saved comes first
+    readonly property string error: buffer && buffer.error !== "" ? buffer.error
+        : store && store.error !== "" ? store.error : d.pageError
     // a dropdown showing glass: lighter fills (WRITING_WIDGETS.md, "What you get for free")
     readonly property color fill: !!QsWindow.window && QsWindow.window.glassShown === true ? Theme.glassFill : Theme.tileFill
 
@@ -142,11 +144,14 @@ Item {
         property string pageError          // reading it failed
 
         // the buffer is on another note (or another buffer came): this note's cursor is set (the editor keeps it until
-        // the note's text is in); after a rename the editor keeps its text and its cursor
+        // the note's text is in); after a rename the editor keeps its text and its cursor. A page still being read is
+        // dropped: its answer would take the title field from this note.
         function follow() {
             const t = pane.title, kept = d.renamedTo !== "" && t === d.renamedTo;
             d.renamedTo = "";
             d.shown = t;
+            d.opening = "";
+            d.pageError = "";
             del.armed = false;
             send.phase = "";
             // an Anytype page stays on screen; the note's cursor comes with the buffer when the page goes (attach)
@@ -395,6 +400,9 @@ Item {
                 icon: "add"
                 onClicked: {
                     if (!pane.store) return;
+                    // a page still being read would open over the new note
+                    d.opening = "";
+                    d.pageError = "";
                     searchInput.text = "";
                     pane.store.create("", t => {
                         // "": it failed; no pane: the window closed meanwhile
@@ -432,18 +440,19 @@ Item {
             }
             PillButton {
                 id: send
-                // "": ready; "busy"; "sent": reads Sent for a moment; else the error's text, for a while
+                // "": ready; "sent": reads Sent for a moment; else the error's text, for a while
                 property string phase: ""
+                // the store is sending this note (also a send from before the pane went to another note and back)
+                readonly property bool busy: !!pane.store && pane.store.sending.indexOf(pane.title) >= 0
                 anchors.verticalCenter: parent.verticalCenter
-                visible: pane.title !== "" && !pane.page && !!pane.store && pane.store.anytypeOn
-                    && pane.store.anytypeSpace !== ""
+                visible: pane.title !== "" && !pane.page && !!pane.store && (pane.store.canSend || busy || phase !== "")
+                enabled: !busy
                 small: true
-                danger: phase !== "" && phase !== "busy" && phase !== "sent"
+                danger: phase !== "" && phase !== "sent"
                 text: phase === "sent" ? "Sent" : danger ? phase : "Send to Anytype"
                 onClicked: {
-                    if (phase === "busy") return;
                     const title = pane.title;
-                    phase = "busy";
+                    phase = "";
                     sendDone.stop();
                     pane.store.sendToAnytype(title, e => {
                         // the pane is gone, or on another note now

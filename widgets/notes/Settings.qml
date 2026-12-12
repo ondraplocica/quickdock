@@ -4,18 +4,21 @@ import "../../core"
 // The notes widget's own settings (Settings → Extensions → Notes, manifest "settings": true): Anytype.
 // - The key goes to `scripts/accounts.py cred-set` on stdin, as the credential "anytype" (kind token), and is never read
 //   back; notes.py reads it from the credential file. Save (or Enter) with the field empty changes nothing.
-// - The badge is what `notes.py at-status` says: Connected, Not running, Key rejected or No key. It is checked when the
-//   page opens and after each save.
-// - Once the key works, the spaces (`notes.py at-spaces`) to pick the one Send to Anytype makes pages in:
-//   widgetConfig.<instanceId>.anytypeSpace.
+// - The badge is what `notes.py at-spaces` says: Connected, Not running, Key rejected or No key (another failure:
+//   "Anytype error"). It is checked when the page opens and after each save.
+// - Once the key works, the spaces, to pick the one Send to Anytype makes pages in:
+//   widgetConfig.<instanceId>.anytypeSpace. A picked space Anytype doesn't list (deleted, or the key is another
+//   account's) is "Space not found", with no space picked; the notes hide Send until one is.
 Item {
     id: s
     property string instanceId: "notes"
     readonly property var cfg: (Dock.cfg.widgetConfig || {})[instanceId] || ({})
     readonly property string helper: String(Qt.resolvedUrl("notes.py")).replace("file://", "")
-    // at-status's state ("ok", "not-running", "bad-key", "no-key"), "error" for another failure, "" before the first
+    // "ok", or at-spaces's error: "not-running", "bad-key", "no-key"; "error" for another failure, "" before the first
     property string atState: ""
     property var spaces: []
+    readonly property string space: typeof cfg.anytypeSpace === "string" ? cfg.anytypeSpace : ""
+    readonly property bool spaceGone: atState === "ok" && space !== "" && !spaces.some(x => x.id === space)
     property string saveError: ""
     property int checks: 0
 
@@ -24,16 +27,11 @@ Item {
     }
     function check() {
         const n = ++s.checks;
-        run(["python3", "-I", s.helper, "at-status"], null, o => {
+        run(["python3", "-I", s.helper, "at-spaces"], null, o => {
             if (n !== s.checks) return;
-            s.atState = o && o.ok ? o.state : "error";
-            if (s.atState !== "ok") {
-                s.spaces = [];
-                return;
-            }
-            run(["python3", "-I", s.helper, "at-spaces"], null, r => {
-                if (n === s.checks && r && r.ok) s.spaces = r.spaces;
-            });
+            const ok = !!o && o.ok === true && Array.isArray(o.spaces), e = o && !o.ok ? o.error : "";
+            s.atState = ok ? "ok" : ["not-running", "bad-key", "no-key"].indexOf(e) >= 0 ? e : "error";
+            s.spaces = ok ? o.spaces : [];
         });
     }
     function save() {
@@ -89,7 +87,8 @@ Item {
         }
         Text {
             visible: text !== ""
-            text: s.atState === "error" ? "Anytype error" : s.saveError
+            text: s.saveError !== "" ? s.saveError : s.atState === "error" ? "Anytype error"
+                : s.spaceGone ? "Space not found" : ""
             color: Theme.bad
             font.family: Theme.font
             font.pixelSize: 12
@@ -97,6 +96,7 @@ Item {
         SetRow {
             label: "API key"
             Row {
+                id: keyRow
                 spacing: 8
                 Field {
                     id: key
@@ -114,14 +114,33 @@ Item {
                 }
             }
         }
+        // as wide as the key's row, so the pills start under the field; they wrap, and a long name is cut short
         SetRow {
             visible: s.atState === "ok" && s.spaces.length > 0
             label: "Space for new pages"
-            Segmented {
-                itemWidth: 140
-                options: s.spaces.map(x => ({ l: x.name || "Untitled", v: x.id }))
-                current: typeof s.cfg.anytypeSpace === "string" ? s.cfg.anytypeSpace : ""
-                onPicked: v => Dock.saveWidget(s.instanceId, { anytypeSpace: v })
+            Flow {
+                width: keyRow.width
+                spacing: 6
+                Repeater {
+                    model: s.spaces
+                    delegate: PillButton {
+                        id: pill
+                        required property var modelData
+                        small: true
+                        text: fit.elidedText
+                        primary: pill.modelData.id === s.space
+                        onClicked: Dock.saveWidget(s.instanceId, { anytypeSpace: pill.modelData.id })
+                        TextMetrics {
+                            id: fit
+                            font.family: Theme.font
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            elideWidth: 160
+                            text: pill.modelData.name || "Untitled"
+                        }
+                    }
+                }
             }
         }
     }

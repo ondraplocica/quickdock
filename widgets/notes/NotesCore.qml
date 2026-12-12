@@ -28,7 +28,8 @@ import "notes.js" as N
 //   release saves too, and the window goes with the core.
 // - Anytype: each view can show an Anytype page read-only instead of its note (dropPage, winPage: the panes of that view
 //   share it, as they share its buffer). Its buffer keeps the note meanwhile, untouched; the page goes when the view
-//   picks a note (open, openInWindow, also the note it is on) and when the window closes.
+//   picks a note (open, openInWindow, also the note it is on), when the dropdown picks the window's note (the window
+//   comes forward on it) and when the window closes.
 // - action(), for keys and tests: `new <title>`, `open <title>` (the dropdown's note, its title cleaned as `new` cleans
 //   it; neither opens the dropdown), `pin <title>` (pins, or unpins a pinned note), `trash <title>` (no second click),
 //   `search <query>` (both views show the same search) and `popout`.
@@ -73,9 +74,10 @@ Item {
             if (dropBuffer.title === "") core.fallback();
         });
     }
-    // the dropdown's note; the window's note brings the window forward instead
+    // the dropdown's note; the window's note brings the window forward instead, showing the note
     function open(title) {
         if (title !== "" && title === winBuffer.title) {
+            core.winPage = null;
             core.focusWindow();
             return;
         }

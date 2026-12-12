@@ -200,7 +200,8 @@ editor.
 - Connecting: the notes widget gets a `Settings.qml` (manifest `"settings": true`) with an Anytype card:
   - an API key field, stored through `scripts/accounts.py cred-set` as the credential `anytype`, kind `token`; its
     placeholder says where the key comes from ("Anytype → Settings → Local API"), since no helper text is allowed;
-  - a space choice for new pages, filled from `GET /v1/spaces`;
+  - a space choice for new pages, filled from `GET /v1/spaces`; a chosen space Anytype no longer lists reads "Space not
+    found", and Send to Anytype stays hidden until another is chosen;
   - a state badge: connected, not running, or bad key.
 - Search: with text in the search field and a key set, a section "ANYTYPE" lists matches from `POST /v1/search` (all
   spaces, newest change first, at most ~20) below the local notes. Typing waits 300 ms before searching, and only one
