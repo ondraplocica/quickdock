@@ -34,6 +34,8 @@ Tile {
         if (!pop.open) return;
         core.dropHost = w;
         core.dropBuf.recheck();
+        // a key or space set while it was closed
+        core.store.checkAnytype();
         pane.focusEditor();
     }
     function focusEditor() {
