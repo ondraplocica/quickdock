@@ -349,5 +349,118 @@ class Edit(Base):
         self.assertTrue(self.get("c.md").startswith("## B\n"))
 
 
+class Stage(Base):
+    def stub_path(self, *progs):
+        d = os.path.join(self.home, "bin-" + "-".join(progs or ("none",)))
+        os.makedirs(d, exist_ok=True)
+        for prog in progs:
+            self.put(os.path.join(d, prog), "#!/bin/sh\n", mode=0o755)
+        return dict(self.env, PATH=d)
+
+    def stage(self, command, terminal="", env=None):
+        return self.cli("stage", stdin={"command": command, "terminal": terminal}, env=env)
+
+    def test_stage_private_file_and_argv(self):
+        o = self.stage("echo 'hi' $HOME", env=self.stub_path("foot"))
+        self.assertTrue(o["ok"], o)
+        path = o["argv"][-1]
+        self.assertEqual(o["argv"], ["foot", "bash", "--rcfile", RC, "-i", "-s", path])
+        self.assertEqual(os.path.dirname(path), os.path.join(self.run_dir, "quickdock", "commands"))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(path)).st_mode), 0o700)
+        with open(path) as f:
+            self.assertEqual(f.read(), "echo 'hi' $HOME")
+
+    def test_stage_terminal_option_and_detection(self):
+        env = self.stub_path("foot", "kitty")
+        self.assertEqual(self.stage("x", "foot --app-id x", env=env)["argv"][:3], ["foot", "--app-id", "x"])
+        self.assertEqual(self.stage("x", "", env=env)["argv"][:2], ["kitty", "bash"])
+        self.assertEqual(self.stage("x", "  ", env=self.stub_path("ghostty"))["argv"][:3], ["ghostty", "-e", "bash"])
+        self.assertEqual(self.stage("x", "", env=self.stub_path()), {"ok": False, "error": "no-terminal"})
+        self.assertEqual(self.stage("x", "nosuch -e", env=env), {"ok": False, "error": "no-terminal"})
+        self.assertEqual(self.stage("x", "foot 'unclosed", env=env), {"ok": False, "error": "no-terminal"})
+        self.assertEqual(self.stage("  \n", "", env=env), {"ok": False, "error": "bad-item"})
+
+    def test_stage_removes_old_files(self):
+        d = os.path.join(self.run_dir, "quickdock", "commands")
+        old, recent = self.put(os.path.join(d, "cmd-old"), "x"), self.put(os.path.join(d, "cmd-recent"), "y")
+        now = time.time()
+        os.utime(old, (now - 61, now - 61))
+        os.utime(recent, (now - 10, now - 10))
+        self.assertTrue(self.stage("z", env=self.stub_path("foot"))["ok"])
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(recent))
+
+    def test_stage_without_runtime_dir(self):
+        env = self.stub_path("foot")
+        del env["XDG_RUNTIME_DIR"]
+        path = self.stage("x", env=env)["argv"][-1]
+        self.assertEqual(os.path.dirname(path), os.path.join(self.home, ".local", "state", "quickdock", "commands"))
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class TermRc(Base):
+    """term-rc.sh in a pseudo-terminal that answers the status report request as a terminal does."""
+
+    def session(self, command, marker):
+        """Starts bash with the command staged; returns (output before Enter, marker made before Enter, after Enter)."""
+        path = os.path.join(self.home, "staged")
+        with open(path, "w") as f:
+            f.write(command)
+        os.chmod(path, 0o600)
+        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm"}
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.home)
+            os.execvpe("bash", ["bash", "--rcfile", RC, "-i", "-s", path], env)
+        out, ran_before, sent, t0 = b"", None, False, time.time()
+        try:
+            while time.time() - t0 < 8:
+                r, _, _ = select.select([fd], [], [], 0.05)
+                if r:
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except OSError:
+                        break
+                    out += chunk
+                    if b"\x1b[5n" in chunk:
+                        os.write(fd, b"\x1b[0n")
+                if not sent and time.time() - t0 > 1.5:
+                    ran_before = os.path.exists(os.path.join(self.home, marker))
+                    before = out
+                    os.write(fd, b"\r")
+                    sent = True
+                if sent and os.path.exists(os.path.join(self.home, marker)):
+                    break
+        finally:
+            os.kill(pid, 9)
+            os.waitpid(pid, 0)
+            os.close(fd)
+        self.assertFalse(os.path.exists(path), "the staged file stays")
+        return before.decode(errors="replace"), ran_before, os.path.exists(os.path.join(self.home, marker))
+
+    def check(self, command, marker):
+        before, ran_before, ran_after = self.session(command, marker)
+        self.assertFalse(ran_before, "ran without Enter")
+        self.assertIn(command.strip().split("\n")[0][:30], before)
+        self.assertTrue(ran_after, "didn't run after Enter")
+
+    def test_one_line(self):
+        self.check('touch M1; echo "it ran $((1+1))"', "M1")
+
+    def test_several_lines(self):
+        self.check("touch M2 &&\n  echo two", "M2")
+
+    def test_awkward_text_arrives_exactly(self):
+        self.check("printf '%s\\n' \"a\\\"b\" '$HOME' \"tab\there\" 'back\\slash' > out3; touch M3", "M3")
+        with open(os.path.join(self.home, "out3")) as f:
+            self.assertEqual(f.read(), 'a"b\n$HOME\ntab\there\nback\\slash\n')
+
+    def test_long_command_and_trailing_newline(self):
+        self.check("echo " + "x" * 5000 + " > out4; touch M4\n", "M4")
+        with open(os.path.join(self.home, "out4")) as f:
+            self.assertEqual(f.read(), "x" * 5000 + "\n")
+
+
 if __name__ == "__main__":
     unittest.main()
