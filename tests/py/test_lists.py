@@ -413,7 +413,7 @@ class TermRc(Base):
         if pid == 0:
             os.chdir(self.home)
             os.execvpe("bash", ["bash", "--rcfile", RC, "-i", "-s", path], env)
-        out, ran_before, sent, t0 = b"", None, False, time.time()
+        out, before, ran_before, sent, t0 = b"", b"", None, False, time.time()
         try:
             while time.time() - t0 < 8:
                 r, _, _ = select.select([fd], [], [], 0.05)
