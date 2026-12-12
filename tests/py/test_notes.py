@@ -1285,9 +1285,10 @@ class Anytype(unittest.TestCase):
                          {"ok": True, "name": "Trip plan",
                           "markdown": "# Day 1\n- [ ] a\n  - [x] b\n\n```\ncode  x\n```\n"})
         self.assertEqual(self.srv.seen[0]["method"], "GET")
-        # ids go into the path as one segment each, never as more of the path
-        self.cli("at-get", stdin={"space": "../x", "id": "a/b?c"})
-        self.assertEqual(self.srv.seen[-1]["path"], "/v1/spaces/..%2Fx/objects/a%2Fb%3Fc")
+        # Anytype's own ids pass as they are (a space id has a dot)
+        sp, ob = "bafyreia2b3c4d5e6f7g.2xr7ra6s5vld3", "bafyreih7k2m-x_9"
+        self.answer("GET", "/v1/spaces/%s/objects/%s" % (sp, ob), 200, {"object": {"name": "", "markdown": ""}})
+        self.assertEqual(self.cli("at-get", stdin={"space": sp, "id": ob}), {"ok": True, "name": "", "markdown": ""})
         # an unknown object: 500, not 404
         self.answer("GET", "/v1/spaces/s1/objects/nope", 500, {"code": "internal_server_error"})
         self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "nope"}), {"ok": False, "error": "http-500"})
@@ -1295,6 +1296,36 @@ class Anytype(unittest.TestCase):
         self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o2"}), {"ok": False, "error": "bad-answer"})
         for bad in ({"space": "s1"}, {"space": "", "id": "o1"}, {"space": "s1", "id": 3}):
             self.assertEqual(self.cli("at-get", stdin=bad), {"ok": False, "error": "bad-input"}, bad)
+
+    def test_get_too_big(self):
+        # a page the editor won't take: the same limit as a note on disk
+        big = "x" * (helper_module().READ_MAX + 1)
+        self.answer("GET", "/v1/spaces/s1/objects/o1", 200, {"object": {"name": "Big", "markdown": big}})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o1"}), {"ok": False, "error": "too-big"})
+        # counted in bytes: two-byte letters over the limit too
+        self.answer("GET", "/v1/spaces/s1/objects/o2", 200,
+                    {"object": {"name": "Big", "markdown": "é" * (helper_module().READ_MAX // 2 + 1)}})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o2"}), {"ok": False, "error": "too-big"})
+        ok = "x" * helper_module().READ_MAX
+        self.answer("GET", "/v1/spaces/s1/objects/o3", 200, {"object": {"name": "Max", "markdown": ok}})
+        self.assertEqual(self.cli("at-get", stdin={"space": "s1", "id": "o3"})["markdown"], ok)
+
+    def test_ids_are_checked(self):
+        # an id is letters, digits, ".", "_" and "-" only, and never "." or "..": anything else is refused before a
+        # request, so no id can be more of the path than one segment
+        self.answer("POST", "/v1/spaces/s1/objects", 201, {"object": {"id": "o9"}})
+        for bad in ("../x", "a/b", "a?b", "a#b", "a%2Fb", ".", "..", "a b", "a\nb", "é", "x" * 201, "", None, 5):
+            for cmd, stdin in (("at-get", {"space": bad, "id": "o1"}), ("at-get", {"space": "s1", "id": bad}),
+                               ("at-create", {"space": bad, "name": "T", "body": "x"})):
+                self.assertEqual(self.cli(cmd, stdin=stdin), {"ok": False, "error": "bad-input"}, (cmd, bad))
+        self.assertEqual(self.srv.seen, [])
+        self.assertEqual(self.cli("at-create", stdin={"space": "a.b_c-D9" + "x" * 192, "name": "T", "body": "x"}),
+                         {"ok": False, "error": "http-404"})
+
+    def test_base_url(self):
+        # Anytype 0.57.7 listens on 127.0.0.1 only; the helper names that address, so the key never goes where a
+        # resolver points "localhost"
+        self.assertEqual(helper_module().AT_URL, "http://127.0.0.1:31009")
 
     def test_create_page(self):
         self.answer("POST", "/v1/spaces/s1/objects", 201, {"object": {"id": "o9", "name": "T", "markdown": ""}})
@@ -1306,7 +1337,8 @@ class Anytype(unittest.TestCase):
         # Anytype shows the name as the title: a first line that repeats it as a heading goes
         for body, sent in (("# T\n\n- [ ] a\n", "- [ ] a\n"), ("# T\n- [ ] a", "- [ ] a"), ("#   T  \nx", "x"),
                            ("# T", ""), ("# T\n\n\n", ""), ("## T\nx", "## T\nx"), ("# T 2\nx", "# T 2\nx"),
-                           ("x\n# T\n", "x\n# T\n"), ("#T\nx", "#T\nx")):
+                           ("x\n# T\n", "x\n# T\n"), ("#T\nx", "#T\nx"), ("# T\r\n\r\nx\r\n", "x\r\n"),
+                           ("# T \r\nx", "x")):
             self.cli("at-create", stdin={"space": "s1", "name": "T", "body": body})
             self.assertEqual(self.srv.seen[-1]["body"]["body"], sent, body)
         for bad in ({"space": "s1", "name": "T"}, {"space": "s1", "body": "x"}, {"name": "T", "body": "x"},
