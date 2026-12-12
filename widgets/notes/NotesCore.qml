@@ -32,7 +32,9 @@ import "notes.js" as N
 //   comes forward on it) and when the window closes.
 // - action(), for keys and tests: `new <title>`, `open <title>` (the dropdown's note, its title cleaned as `new` cleans
 //   it; neither opens the dropdown), `pin <title>` (pins, or unpins a pinned note), `trash <title>` (no second click),
-//   `search <query>` (both views show the same search) and `popout`.
+//   `search <query>` (both views show the same search), `popout` and `view <notes|commands|shortcuts>`.
+// - Commands and Shortcuts: two more views of the dropdown (not the window), each a ListStore on a file of its own
+//   (options `commandsFile`, `shortcutsFile`); `view` is the one the dropdown shows, kept across restarts.
 Item {
     id: core
     property string instanceId
@@ -60,7 +62,21 @@ Item {
     // "" until started
     readonly property string folder: started ? expand(config.folder || "~/.local/share/quickdock/notes") : ""
     readonly property string oldFile: config.file ? expand(config.file) : home + "/.local/share/quickdock/notes.md"
+    // the Commands and Shortcuts lists (ListStore), in files of their own outside the notes folder
+    readonly property alias commands: commandsStore
+    readonly property alias shortcuts: shortcutsStore
+    // the `terminal` option: the words that start a terminal running a command ("" finds one)
+    readonly property string terminalCmd: typeof config.terminal === "string" ? config.terminal : ""
+    // The dropdown's view: "notes", "commands" or "shortcuts". setView() shows it at once (pickedView) and keeps it in
+    // widgetConfig.<instanceId>.view, as pins are kept, so the dropdown opens on it after a restart too.
+    property string pickedView: ""
+    readonly property string view: d.isView(pickedView) ? pickedView : d.isView(config.view) ? config.view : "notes"
 
+    function setView(v) {
+        if (!d.isView(v) || v === core.view) return;
+        core.pickedView = v;
+        if (core.instanceId !== "") Dock.saveWidget(core.instanceId, { view: v });
+    }
     function expand(p) {
         const s = String(p);
         return (s === "~" ? home : s.startsWith("~/") ? home + s.slice(1) : s).replace(/(.)\/+$/, "$1");
@@ -163,6 +179,8 @@ Item {
             notesStore.query = rest;
         } else if (cmd === "popout") {
             core.popOut();
+        } else if (cmd === "view") {
+            core.setView(rest);
         }
     }
     // every buffer saves now
@@ -217,6 +235,9 @@ Item {
         // the notes trashes froze a buffer on since the last hold ended
         property var trashing: []
 
+        function isView(v) {
+            return v === "notes" || v === "commands" || v === "shortcuts";
+        }
         function wait(kind, title) {
             d.waiting = { kind: kind, title: title };
         }
@@ -280,6 +301,20 @@ Item {
         onTitleChanged: if (title === "" && core.winOpen) Qt.callLater(core.winFallback)
         onLostChanged: if (lost) core.leave(winBuffer, title)
         onFrozenChanged: if (frozen) d.trashing = d.trashing.concat([title])
+    }
+    ListStore {
+        id: commandsStore
+        kind: "commands"
+        file: core.started ? core.expand(core.config.commandsFile || "~/.local/share/quickdock/commands.md") : ""
+        terminalOption: core.terminalCmd
+        home: core.home
+    }
+    ListStore {
+        id: shortcutsStore
+        kind: "shortcuts"
+        file: core.started ? core.expand(core.config.shortcutsFile || "~/.local/share/quickdock/shortcuts.md") : ""
+        terminalOption: core.terminalCmd
+        home: core.home
     }
     LazyLoader {
         id: winLoader

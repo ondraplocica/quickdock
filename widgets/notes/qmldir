@@ -5,3 +5,4 @@ NotesPane 1.0 NotesPane.qml
 NotesCore 1.0 NotesCore.qml
 singleton NotesHub 1.0 NotesHub.qml
 NotesWindow 1.0 NotesWindow.qml
+ListStore 1.0 ListStore.qml
