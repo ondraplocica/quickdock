@@ -74,9 +74,13 @@ class Fake(unittest.TestCase):
         with open(os.path.join(self.proc, str(pid), "stat"), "w") as f:
             f.write("%d (%s) %s\n" % (pid, comm, " ".join(rest)))
 
+    ppid = 0                                          # the dock's pid as the helper sees it (0: no parent to walk)
+    desktop = "Hyprland"                               # XDG_CURRENT_DESKTOP
+
     def helper(self, *args, check=True):
         env = dict(os.environ, QUICKDOCK_PROC_ROOT=self.proc, QUICKDOCK_CGROUP_ROOT=self.cg,
-                   QUICKDOCK_SYSTEMCTL=self.stub, QUICKDOCK_UID="1000", XDG_RUNTIME_DIR=self.t)
+                   QUICKDOCK_SYSTEMCTL=self.stub, QUICKDOCK_UID="1000", XDG_RUNTIME_DIR=self.t,
+                   QUICKDOCK_PPID=str(self.ppid), XDG_CURRENT_DESKTOP=self.desktop)
         p = subprocess.run([sys.executable, "-I", HELPER] + list(args), capture_output=True, text=True, env=env,
                            timeout=30)
         self.assertEqual(p.stderr, "")
@@ -171,14 +175,24 @@ class Apps(Fake):
         self.assertEqual((row["desktop"], row["name"]), ("app.example.Browser", "Browser"))
 
     def test_launcher_prefixes_and_random_suffixes(self):
-        # app[-<launcher>]-<id>-<random>.scope: the launcher goes, the random part need not be a number
+        # app[-<launcher>]-<id>-<random>.scope: a known launcher goes (or the desktop's own name), the random part
+        # need not be a number, and an id with a bare "-" stays whole
         self.add(96, self.unit("app-Hyprland-firefox-a1b2c3d4.scope"), anon=5)
         self.add(97, self.unit("app-gnome-org.gnome.Nautilus-4242.scope"), anon=5)
+        self.add(98, self.unit("app-ghostty-surface-transient-4242.scope"), anon=5)
+        self.add(99, self.unit("app-google-chrome-1234.scope"), anon=5)
         rows = self.rows()
         r = rows["app-Hyprland-firefox-a1b2c3d4.scope"]
         self.assertEqual((r["desktop"], r["name"], r["close"], r["lower"]), ("firefox", "firefox", True, True))
         self.assertEqual(rows["app-gnome-org.gnome.Nautilus-4242.scope"]["desktop"], "org.gnome.Nautilus")
+        self.assertEqual(rows["app-ghostty-surface-transient-4242.scope"]["desktop"], "ghostty-surface-transient")
+        self.assertEqual(rows["app-google-chrome-1234.scope"]["desktop"], "google-chrome")
         self.assertEqual(self.helper("close", "--", "app-Hyprland-firefox-a1b2c3d4.scope"), {"ok": True})
+
+    def test_the_desktop_own_name_is_a_launcher(self):
+        self.desktop = "niri"
+        self.add(94, self.unit("app-niri-foot-77.scope"), anon=5)
+        self.assertEqual(self.rows()["app-niri-foot-77.scope"]["desktop"], "foot")
 
     def test_escaped_unit_names(self):
         self.add(95, self.unit("app-my\\x2dtool-12.scope"), anon=5)
@@ -200,10 +214,11 @@ class Apps(Fake):
 
     def test_the_dock_parents_count_as_self(self):
         # a dock started from a terminal: Close on the terminal would end the dock too. The helper's parent is the
-        # dock (here: this test process).
+        # dock (pid 4001 here).
         term, shell = self.unit("app-com.example.Term-5.scope"), self.unit("app-com.example.Term-6.scope")
         self.add(4000, term, anon=50)
-        self.add(os.getpid(), shell, ppid=4000, anon=5)
+        self.add(4001, shell, ppid=4000, anon=5)
+        self.ppid = 4001
         row = self.rows()["app-com.example.Term-5.scope"]
         self.assertEqual((row["close"], row["lower"]), (False, False))
         self.assertEqual(self.helper("close", "--", "app-com.example.Term-5.scope", check=False),
@@ -320,7 +335,8 @@ class Actions(Fake):
         self.unit("syncer.service")
         self.unit("app-launcher.slice")
         self.unit("app-Ok-1.scope")
-        for bad in ("syncer.service", "app-launcher.slice", "session-3.scope", "../x", "app-a/../../x-1.scope", ""):
+        for bad in ("syncer.service", "app-launcher.slice", "session-3.scope", "../x", "app-a/../../x-1.scope", "",
+                    "app-*-1.scope", "run-*.scope", "app-Ok-1.scope\n", "app-Ok-[12].scope"):
             self.assertEqual(self.helper("close", "--", "app-Ok-1.scope", bad, check=False),
                              {"ok": False, "error": "refused"}, bad)
         self.assertEqual(self.helper("close", check=False), {"ok": False, "error": "refused"})

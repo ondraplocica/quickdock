@@ -126,8 +126,9 @@ Tile {
         stdout: StdioCollector { onStreamFinished: { appsProc.got = true; w.gotApps(text, appsProc.startedAt); } }
         onRunningChanged: if (!running) appsDone.restart()
     }
-    // a run that ended without output (python3 missing: no stream at all) counts as a failed list
-    Timer { id: appsDone; interval: 300       // after the end: the stream's last part may come after it
+    // a run that ended without output counts as a failed list: Quickshell ends the stream before `running` turns
+    // false, except when the program couldn't start (python3 missing), which gives no stream at all
+    Timer { id: appsDone; interval: 300
         onTriggered: {
             if (!appsProc.got) { appsProc.got = true; w.gotApps("", appsProc.startedAt); }
             if (appsProc.again) w.refresh();
@@ -142,8 +143,8 @@ Tile {
         } else {
             w.appsError = "Couldn't read apps";
         }
-        const e = {};                         // an error stays until a list that started after it
-        for (const k in w.errors) if (w.errors[k].at > startedAt) e[k] = w.errors[k];
+        const e = {};                         // an error stays until a list that started 2 s after it
+        for (const k in w.errors) if (w.errors[k].at > startedAt - 2000) e[k] = w.errors[k];
         w.errors = e;
         const keys = w.rows.map(x => x.key), c = {};
         for (const k in w.closing) if (keys.indexOf(k) >= 0) c[k] = true;

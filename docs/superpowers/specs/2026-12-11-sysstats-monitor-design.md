@@ -76,8 +76,9 @@ Other              4.2 GB
     holds everything the rows on show don't.
   - Each row: icon and name, RAM, CPU %, and the buttons.
   - The list refreshes every 2 s while the dropdown is open. While the pointer is on the list, or a Close is armed,
-    the rows keep their order: the figures change, but nothing moves under the pointer (my call, from the branch
-    review). CPU % is the share since the last refresh; a reading older than 10 s counts as none.
+    the rows keep their order: the figures change, and only a row whose app quit goes, so the rows below it move up
+    (my call, from the branch review; a click on the row that moved up only arms its Close). CPU % is the share since
+    the last refresh; a reading older than 10 s counts as none.
 - **Close:** the first click turns the button into `Close?`; a second click within 3 s asks the app to quit. Moving
   away resets it. The button stays disabled until the row goes away. An app that ignores the request is killed by
   systemd after its stop timeout (45 s for scopes).
@@ -126,9 +127,9 @@ can no longer take the overflow.
 
 `widgets/sysstats/sysstats.py`, stdlib only, run as `python3 -I sysstats.py <cmd>` through a `Process`. Commands:
 
-- `apps` → `{"ok", "apps": [{"id", "name", "icon", "units", "ram", "swap", "cpu", "close", "lower", "lowered"}],
-  "other": {"ram"}}`.
-- `close <id>`, `lower <id>`, `restore <id>` → `{"ok"}` or `{"ok": false, "error"}`.
+- `apps [--self <cgroup>]` → `{"ok", "apps": [{"id", "units", "scopes", "desktop", "exec", "name", "ram", "swap",
+  "cpu", "close", "lower", "lowered"}], "other": {"ram"}}`. The dock looks up icons and names in the desktop entries.
+- `close|lower|restore [--self <cgroup>] -- <unit>...` → `{"ok"}` or `{"ok": false, "error"}`.
 
 **Why per process, not per cgroup.** Chromium and Electron apps move only their main process into their own
 `app-<id>-<n>.scope`. Their renderers stay in whatever scope launched them: the dock's `run-*.scope`, or Hyprland's

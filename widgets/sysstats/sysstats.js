@@ -80,12 +80,14 @@ function claim(prevLevel, level, fromFile, nowMs) {
 // The desktop entry a program belongs to (a run-* scope's program, from Dock.launch), or null. Only when exactly one
 // entry starts with that program, and never for a shell, an interpreter or a launcher: those run anything, and a wrong
 // match would put an app's name on something else and merge the two rows, so one Close would stop both.
-const RUNNERS = ["sh", "bash", "dash", "zsh", "fish", "env", "perl", "ruby", "node", "java", "wine", "flatpak",
+const RUNNERS = ["sh", "bash", "dash", "zsh", "fish", "env", "gjs", "bun", "deno", "mono", "dotnet", "flatpak",
                  "xdg-open", "gio", "gtk-launch", "systemd-run", "setsid", "nohup", "sudo", "pkexec", "dbus-launch",
-                 "uwsm", "uwsm-app", "app2unit", "steam"];
+                 "uwsm", "uwsm-app", "app2unit", "steam", "prime-run", "gamemoderun", "mangohud", "bwrap", "firejail",
+                 "distrobox", "toolbox", "appimage-run"];
+const VERSIONED = /^(python|node|java|ruby|perl|php|lua|electron|wine)[0-9.]*$/;     // python3.13, node22, wine64
 function entryForProgram(entries, exec) {
     const base = String(exec || "").split("/").pop();
-    if (!base || RUNNERS.indexOf(base) >= 0 || /^python[0-9.]*$/.test(base)) return null;
+    if (!base || RUNNERS.indexOf(base) >= 0 || VERSIONED.test(base)) return null;
     const hits = entries.filter(e => e && e.command && e.command.length
                                      && String(e.command[0]).split("/").pop() === base);
     return hits.length === 1 ? hits[0] : null;
