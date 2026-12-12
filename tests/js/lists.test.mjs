@@ -43,3 +43,12 @@ test("grouped hides empty sections, keeps section order", () => {
   assert.deepEqual(plain(L.grouped(items, ["", "Windows", "Empty"], "close")).map((g) => g.name), ["Windows"]);
   assert.deepEqual(plain(L.grouped(items, ["", "Windows"], "nothing")), []);
 });
+
+test("grouped lists a section named twice once", () => {
+  const items = [
+    { section: "Apps", keys: "Super + T", combos: [["Super", "T"]], action: "Terminal" },
+    { section: "Apps", keys: "Super + B", combos: [["Super", "B"]], action: "Browser" },
+  ];
+  assert.deepEqual(plain(L.grouped(items, ["Apps", "Other", "Apps"], "")).map((g) => [g.name, g.items.length]),
+    [["Apps", 2]]);
+});

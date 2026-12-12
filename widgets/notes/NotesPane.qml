@@ -22,6 +22,8 @@ Item {
     property NotesStore store: null
     property NoteBuffer buffer: null
     property bool inWindow: false
+    // room above the search field (the dropdown's view switch sits there); the list follows the field
+    property int listTop: 0
     property bool active: true
     // title -> cursor
     property var cursors: ({})
@@ -213,7 +215,7 @@ Item {
     Rectangle {
         id: searchBox
         x: pane.pad
-        y: pane.pad
+        y: pane.pad + pane.listTop
         width: pane.listWidth
         height: 32
         radius: 10
