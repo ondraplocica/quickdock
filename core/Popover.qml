@@ -73,7 +73,25 @@ PopupWindow {
     anchor.adjustment: PopupAdjustment.Slide | PopupAdjustment.Flip
 
     implicitWidth: Math.round(panelWidth * Dock.dropScale)
-    implicitHeight: Math.round(panelHeight * Dock.dropScale)
+    implicitHeight: Math.round(winHeight * Dock.dropScale)
+    // Height changes while open (a section that unfolds) roll the panel out and back instead of jumping. The window
+    // resizes once, never per frame: it grows at once and the body's height follows (shownHeight); it shrinks after
+    // the body has rolled up (shrinkTimer).
+    property real shownHeight: panelHeight
+    Behavior on shownHeight {
+        enabled: pop.visible
+        NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic }
+    }
+    property int winHeight: panelHeight
+    onPanelHeightChanged: {
+        if (!visible || panelHeight >= winHeight) {
+            shrinkTimer.stop();
+            winHeight = panelHeight;
+        } else {
+            shrinkTimer.restart();
+        }
+    }
+    Timer { id: shrinkTimer; interval: Theme.medium + 20; onTriggered: pop.winHeight = pop.panelHeight }
     color: "transparent"
     visible: (open || hideTimer.running) && !gone
     onOpenChanged: {
@@ -283,7 +301,12 @@ PopupWindow {
 
     Rectangle {
         id: body
-        anchors.fill: parent
+        // the panel's edge at the dock stays put; the far edge rolls
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: Dock.popBelow ? parent.top : undefined
+        anchors.bottom: Dock.popBelow ? undefined : parent.bottom
+        height: pop.shownHeight * Dock.dropScale
         radius: Theme.dockRadius * Dock.dropScale
         // every dropdown shares the quick-settings surface: tinted Material panel, opacity = Dock "Panel opacity"
         // (the compositor blurs what shows through). `fancy`/`glassAlpha` are kept only so old callers still load.
