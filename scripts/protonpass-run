@@ -9,6 +9,9 @@
 # Electron), so in the sandbox a copy sets nothing. This makes a hard link to the real socket (again at every start:
 # the compositor makes a new one each session) and points WAYLAND_DISPLAY at it. Without a Wayland session it starts
 # the app as usual.
+# Trade-off: the app then sees every Wayland protocol a natively installed app sees (clipboard managers, screen capture
+# if Hyprland's permission rules allow it). Hyprland's `permission` rules cannot allow data-control alone, and the
+# clipboard has no portal. The link gives nothing to other host programs, which reach the socket anyway.
 CLASS=me.proton.Pass
 LINK=wayland-protonpass
 RUN=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
