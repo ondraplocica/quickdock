@@ -58,6 +58,10 @@ class Run(unittest.TestCase):
         self.assertEqual(r.stdout.decode(), "out\nerr\n")
         self.assertEqual(r.returncode, 3)
 
+    def test_last_line_gets_a_newline(self):
+        self.assertEqual(run("printf abc").stdout, b"abc\n")
+        self.assertEqual(run("true").stdout, b"")
+
     def test_stdin_is_closed(self):
         r = run('read x; echo "rc=$?"; cat; echo done')
         self.assertEqual(r.stdout.decode(), "rc=1\ndone\n")

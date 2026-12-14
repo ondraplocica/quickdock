@@ -14,6 +14,7 @@ and KILL 2 s later if any of it is left.
 The dock closes its end of the output pipe as soon as the command ends. Anything the command left running in the
 background (`firefox &`) holds the pipe this helper reads, never the dock's: when bash has ended and something still
 holds it, a forked child keeps reading and drops what comes, until they close it. So such an app never dies of SIGPIPE.
+Output that doesn't end in a newline gets one, as the dock reads it by lines.
 The same goes for a dock that restarts while the command runs: writes to the dock fail, the output is dropped and the
 command runs on (it is in its own systemd scope, Dock.scoped).
 
@@ -47,7 +48,8 @@ def cmd_run():
         sys.exit(127)
     os.close(w)
     pgid = child.pid
-    state = {"kill_at": None, "dropping": False}
+    # last: the last byte forwarded, so the output can end in a newline (the dock reads it by lines)
+    state = {"kill_at": None, "dropping": False, "last": b"\n"}
 
     def group_alive():
         try:
@@ -84,6 +86,7 @@ def cmd_run():
     def forward(data):
         if state["dropping"]:
             return
+        state["last"] = data[-1:]
         try:
             view = memoryview(data)
             while view:
@@ -126,8 +129,9 @@ def cmd_run():
             break
         time.sleep(0.05)
 
+    if state["last"] != b"\n":
+        forward(b"\n")
     if not eof:
-        sys.stdout.flush()
         if os.fork() == 0:
             # the reader that stays: it doesn't hold the dock's pipe, and ends when the last writer closes
             try:
