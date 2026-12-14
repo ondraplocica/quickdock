@@ -243,6 +243,32 @@ else
     fail "terminal button" "no Terminal button in [$t]"
 fi
 
+# --- a click in the output (to select and copy) leaves the keys with the input line
+r 'Q action terminal "run echo qd-click"' > /dev/null
+if until_reads 10 click '[[ $t == *qd-click* ]]'; then
+    read -r cx cy < <(img find click "$dx" "$((dy + 50))" "$dw" "$((dh - 50))" qd-click)
+    if [ -n "${cy:-}" ]; then
+        r "hyprctl dispatch movecursor $cx $cy > /dev/null; sleep 0.3; sudo -n ydotool click 0xC0 > /dev/null"
+        sleep 0.5
+        key "echo qd-back"
+        key -k Return
+        if until_reads 10 clickback '[[ $t == *"echo"*-back*qd-back* ]]'; then pass "keys after a click in the output"
+        else fail "keys after a click in the output" "the dropdown reads [$t]"; fi
+    else
+        fail "keys after a click in the output" "qd-click not found in [$t]"
+    fi
+else
+    fail "keys after a click in the output" "the dropdown reads [$t]"
+fi
+
+# --- a dock restart while a command runs: the command goes on (it is in a scope of its own, and the runner drops
+# the output once the dock is gone)
+r 'Q action terminal "run sleep 5; touch ~/.cache/quickdock-terminal-test/after"' > /dev/null
+sleep 1.5
+r 'stop; start' > /dev/null
+if r up && r 'W 100 test -e "$ST/after"'; then pass "command outlives a dock restart"
+else fail "command outlives a dock restart" "it never finished"; fi
+
 # --- the log
 log=$(r 'find ~/.cache/quickshell/crashes -mindepth 1 -maxdepth 1 -newer "$ST/begun" -printf "crash report: %p\n" 2>/dev/null
     grep -E "ReferenceError|TypeError|Cannot|Unable|\.qml:[0-9]+" ~/dock.log | grep -v -e "widget failed" -e "AccountsService/icons"

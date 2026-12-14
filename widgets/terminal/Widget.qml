@@ -33,6 +33,8 @@ Tile {
     property string status: ""
     property bool statusBad: false
     property bool stopped: false
+    // the history file couldn't be written for the command running now; shown once it ends, if it worked
+    property bool saveFailed: false
     // oldest first; hIndex === history.length is the line being typed (draft)
     property var history: []
     property int hIndex: 0
@@ -62,6 +64,7 @@ Tile {
         status = "";
         statusBad = false;
         stopped = false;
+        saveFailed = false;
         ran = c;
         field.text = "";
         if (T.shouldSave(c)) {
@@ -145,7 +148,10 @@ Tile {
                 command: ["python3", "-I", w.helper, "add"],
                 input: { command: c },
                 done: o => {
-                    if (!(o && o.ok) && !w.running && w.status === "") {
+                    if (o && o.ok) return;
+                    if (w.running) {
+                        w.saveFailed = true;
+                    } else if (w.status === "") {
                         w.status = "Couldn't save history";
                         w.statusBad = true;
                     }
@@ -179,6 +185,11 @@ Tile {
             d.flush();
             w.status = T.status(code, w.stopped);
             w.statusBad = !w.stopped && code !== 0;
+            if (w.status === "" && w.saveFailed) {
+                w.status = "Couldn't save history";
+                w.statusBad = true;
+            }
+            w.saveFailed = false;
         }
     }
 
@@ -309,6 +320,19 @@ Tile {
                         selectedTextColor: Theme.onAccent
                         font.family: "monospace"
                         font.pixelSize: 12
+                        // a click here (to select and copy) takes the keys: Ctrl+C and Ctrl+A stay here, Esc closes,
+                        // anything else goes back to the input line
+                        Keys.onPressed: e => {
+                            const ctrl = (e.modifiers & Qt.ControlModifier) !== 0;
+                            if (ctrl && (e.key === Qt.Key_C || e.key === Qt.Key_A)) return;
+                            if (e.key === Qt.Key_Escape) {
+                                pop.open = false;
+                            } else {
+                                field.forceActiveFocus();
+                                if (!ctrl && e.text !== "" && e.text >= " ") field.insert(field.cursorPosition, e.text);
+                            }
+                            e.accepted = true;
+                        }
                     }
                 }
             }

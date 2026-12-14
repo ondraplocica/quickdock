@@ -27,6 +27,9 @@ from typing import NoReturn
 
 HISTORY_MAX = 100
 KILL_AFTER = 2.0
+# a line longer than this gets a newline: the dock reads by lines, and a stream with none (cat /dev/zero) would
+# otherwise pile up in its memory
+LINE_BYTES = 4096
 RUNNER = 'c=$(cat); exec </dev/null; eval "$c"'
 
 
@@ -49,7 +52,8 @@ def cmd_run():
     os.close(w)
     pgid = child.pid
     # last: the last byte forwarded, so the output can end in a newline (the dock reads it by lines)
-    state = {"kill_at": None, "dropping": False, "last": b"\n"}
+    # run: bytes since the last newline
+    state = {"kill_at": None, "dropping": False, "last": b"\n", "run": 0}
 
     def group_alive():
         try:
@@ -83,8 +87,27 @@ def cmd_run():
     except OSError:
         pass
 
+    def chop(data):
+        parts = data.split(b"\n")
+        res = []
+        for i, p in enumerate(parts):
+            while state["run"] + len(p) > LINE_BYTES:
+                take = LINE_BYTES - state["run"]
+                res.append(p[:take] + b"\n")
+                p = p[take:]
+                state["run"] = 0
+            res.append(p)
+            state["run"] += len(p)
+            if i < len(parts) - 1:
+                res.append(b"\n")
+                state["run"] = 0
+        return b"".join(res)
+
     def forward(data):
         if state["dropping"]:
+            return
+        data = chop(data)
+        if not data:
             return
         state["last"] = data[-1:]
         try:
@@ -107,7 +130,11 @@ def cmd_run():
             else:
                 eof = True
                 break
-    status = child.wait()
+    # the pipe can close before bash ends (exec >/dev/null): Stop's KILL must still come
+    while child.poll() is None:
+        kill_if_due()
+        time.sleep(0.05)
+    status = child.returncode
 
     # bash has ended: what it wrote is in the pipe now; a background app may still hold it
     fcntl.fcntl(r, fcntl.F_SETFL, fcntl.fcntl(r, fcntl.F_GETFL) | os.O_NONBLOCK)

@@ -118,6 +118,19 @@ class Run(unittest.TestCase):
         p.wait(5)
         self.assertEqual(p.returncode, 0)
 
+    def test_long_line_is_chopped(self):
+        r = run("head -c 10000 /dev/zero | tr '\\0' a")
+        self.assertEqual([len(l) for l in r.stdout.split(b"\n")], [4096, 4096, 1808, 0])
+
+    def test_stop_kills_when_output_closed(self):
+        p = start_run("exec >/dev/null 2>&1; trap '' TERM; sleep 33")
+        time.sleep(0.5)
+        t = time.time()
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=6)
+        self.assertLess(time.time() - t, 4)
+        self.assertTrue(wait_for(lambda: not proc_running("sleep 33"), 2))
+
     def test_flood(self):
         r = run("yes | head -n 200000")
         self.assertEqual(r.returncode, 0)
