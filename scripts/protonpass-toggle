@@ -6,7 +6,7 @@
 #   protonpass-toggle                    toggle
 #   protonpass-toggle --focus-changed A  hide when focus moves to another window (called by core/Quick.qml)
 #
-# Needs: hyprctl, jq, flatpak. Float / size / position are Hyprland window rules, see "Proton Pass" in README.md.
+# Needs: hyprctl, jq, flatpak. The app is started by protonpass-run (copying needs it). Float / size / position are Hyprland window rules, see "Proton Pass" in README.md.
 # The target monitor is "monitor" from config/dock.json, else the focused monitor.
 CLASS=me.proton.Pass
 HIDDEN=special:protonpass
@@ -41,7 +41,7 @@ fi
 
 if [ "$win" = "null" ]; then
     date +%s%N > "$GRACE"
-    setsid -f flatpak run "$CLASS" >/dev/null 2>&1
+    setsid -f "$(dirname "$(readlink -f "$0")")/protonpass-run" >/dev/null 2>&1
     for _ in $(seq 100); do
         sleep 0.1
         addr=$(hyprctl clients -j | jq -r --arg c "$CLASS" 'map(select(.class == $c)) | first | .address // empty')

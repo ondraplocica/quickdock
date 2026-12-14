@@ -166,7 +166,10 @@ windowrule = float 1, match:class ^(me\.proton\.Pass)$
 windowrule = size 881 760, match:class ^(me\.proton\.Pass)$
 ```
 
-Optional: start it parked so the first click is instant: `exec-once = [workspace special:protonpass silent] flatpak run me.proton.Pass`.
+The tile starts the app with `scripts/protonpass-run`. Hyprland hides the clipboard protocols Proton Pass copies with
+from flatpak apps, so started plainly with `flatpak run` its copy buttons do nothing; the script gives it the
+compositor's own Wayland socket instead. Start it the same way anywhere else, for example parked so the first click is
+instant: `exec-once = [workspace special:protonpass silent] ~/quickdock/scripts/protonpass-run`.
 
 ## Writing a widget
 
