@@ -141,6 +141,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `peripherals` | Batteries of Logitech, Bluetooth and other upower devices as rings (also a "Wired" row for a USB Keychron) | `upower`; Solaar's udev rules for Logitech |
 | `tailscale` | Tailnet status and peers | `tailscale` |
 | `syncthing` | Syncthing folders and devices | Syncthing running |
+| `terminal` | A command line in a dropdown: output underneath, history, Stop; the Terminal button opens the command in a real terminal (`quickshell ipc call dock toggle terminal` for a key) | `python3`, `bash` |
 | `privacy` | Mic / camera / screen-share indicator | |
 | `quickconvert` | Currency and unit converter | |
 | `quicksettings` | Control-Center style panel: Network/Bluetooth, toggles, shortcuts, Display / Sound / Microphone sliders, media player, settings page | |

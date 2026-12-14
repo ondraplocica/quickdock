@@ -1,0 +1,10 @@
+{
+  "id": "terminal",
+  "name": "Terminal",
+  "description": "Run a command from the bar and see its output",
+  "version": "0.1.0",
+  "icon": "terminal",
+  "options": [
+    {"key": "terminal", "type": "string", "label": "Terminal", "placeholder": "ghostty -e"}
+  ]
+}
