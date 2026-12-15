@@ -2,6 +2,7 @@ pragma Singleton
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "notifline.js" as NotifLine
 
 // Passive notification history for the bell. DMS stays the notification daemon (popups, do-not-disturb, sounds);
 // this only listens to the org.freedesktop.Notifications.Notify calls on the session bus (busctl monitor) and keeps
@@ -21,8 +22,10 @@ Singleton {
     function clip(v, max) { return String(v === undefined || v === null ? "" : v).slice(0, max); }
 
     function ingest(line) {
+        const s = NotifLine.slim(line);     // drops picture bytes first: JSON.parse crashes the dock on a caller photo
+        if (!s) return;
         let m;
-        try { m = JSON.parse(line); } catch (e) { return; }
+        try { m = JSON.parse(s); } catch (e) { return; }
         const d = m && m.payload && m.payload.data;
         if (!Array.isArray(d) || d.length < 7 || m.member !== "Notify") return;
         let app = clip(d[0], 60);
