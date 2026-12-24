@@ -1,21 +1,17 @@
 import QtQuick
-import Quickshell
-import Quickshell.Io
 import "../../core"
 
 // Controls DND through DankMaterialShell's notification daemon (`dms ipc`).
 Tile {
     id: w
     implicitWidth: Theme.tileHeight
-    property bool on: false
+    readonly property bool on: Quick.dndOn         // polled in core/Quick.qml, once for every screen and tile
     active: on
     function toggle() { pop.open = !pop.open; }
-    function run(args) { Quickshell.execDetached(["dms", "ipc", "call", "notifications"].concat(args)); poll.restart(); chk.running = true; }
-    onClicked: run(["toggleDoNotDisturb"])
-
-    Timer { id: poll; interval: 3000; running: true; repeat: true; triggeredOnStart: true; onTriggered: chk.running = true }
-    Process { id: chk; command: ["dms", "ipc", "call", "notifications", "getDoNotDisturb"]
-        stdout: StdioCollector { onStreamFinished: w.on = text.trim() === "true" } }
+    function run(args) { Quick.run(["dms", "ipc", "call", "notifications"].concat(args)); Quick.later(); }
+    onClicked: Quick.toggle("dnd")
+    Component.onCompleted: Quick.watch(true)        // always on screen: keep its state fresh
+    Component.onDestruction: Quick.watch(false)
 
     TapHandler { acceptedButtons: Qt.RightButton; onTapped: pop.open = !pop.open }
 
