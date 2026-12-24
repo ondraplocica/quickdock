@@ -15,6 +15,7 @@ import json, os, stat, sys, time
 
 MAX_AGE = 31 * 86400
 VERSION = 1
+SAVE_AFTER = 256 << 20        # bytes read from one log
 
 
 def cache_path():
@@ -53,17 +54,23 @@ def family_of(model):
     return parts[1] if len(parts) >= 3 and parts[0] == "claude" else model
 
 
+def new_lines(path, entry):
+    """the whole lines after entry["off"], one at a time (a log can be several GB); moves the offset past each"""
+    with open(path, "rb") as f:
+        f.seek(entry["off"])
+        for line in f:
+            if not line.endswith(b"\n"): return                          # a half-written last line waits for the next run
+            entry["off"] += len(line)
+            yield line
+
+
 def scan(path, entry, st):
     """add the lines appended to `path` since entry["off"] to entry; returns the updated entry"""
     if not entry or entry.get("ino") != st.st_ino or st.st_size < entry.get("off", 0):
         entry = {"ino": st.st_ino, "off": 0, "days": {}, "sess": {}}      # new, replaced or truncated: read it all
     if st.st_size == entry["off"]: return entry
     days, sess = entry["days"], entry["sess"]
-    with open(path, "rb") as f:
-        f.seek(entry["off"])
-        data = f.read(st.st_size - entry["off"])
-    end = data.rfind(b"\n") + 1                                           # a half-written last line waits for the next run
-    for line in data[:end].split(b"\n"):
+    for line in new_lines(path, entry):
         if b'"assistant"' not in line: continue                          # cheap test before parsing
         try: d = json.loads(line)
         except ValueError: continue
@@ -84,7 +91,6 @@ def scan(path, entry, st):
         s = str(d.get("sessionId") or "unknown")
         ids = sess.setdefault(date, [])
         if s not in ids: ids.append(s)
-    entry["off"] += end
     return entry
 
 
@@ -108,8 +114,10 @@ def main(a):
         try: st = os.stat(path)
         except OSError: continue
         if now - st.st_mtime >= MAX_AGE: continue
+        done = old.get(path, {}).get("off", 0)
         try: files[path] = scan(path, old.get(path), st)
         except OSError: continue
+        if cp and files[path]["off"] - done > SAVE_AFTER: save(cp, {**old, **files})   # a killed run keeps the big logs it read
     if cp: save(cp, files)
 
     day, day_cost, week_model, week_sess = {}, {}, {}, set()
