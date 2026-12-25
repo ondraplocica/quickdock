@@ -13,7 +13,7 @@ Tile {
 
     // ---------- state ----------
     property bool powerOpen: false
-    property bool eth: false
+    property string listOpen: ""             // the list under the tiles: "wifi", "bt" or none
     property string uptimeText: ""
     property real brightness: 0
     property bool hasBacklight: false
@@ -32,23 +32,25 @@ Tile {
 
     function toggle() { if (!pop.open) pollNow(); pop.open = !pop.open; }
     // Fold the power row / device list only after the dropdown has faded out, so nothing jumps on reopen.
-    Timer { id: resetPage; interval: 450; onTriggered: { w.powerOpen = false; w.devOpen = false; } }
+    Timer { id: resetPage; interval: 450; onTriggered: { w.powerOpen = false; w.devOpen = false; w.listOpen = ""; } }
     Connections { target: pop; function onOpenChanged() { Quick.watch(pop.open); if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
     Component.onDestruction: if (pop.open) Quick.watch(false)
     onClicked: toggle()
     // `ipc call dock settings quicksettings` and the gear in the footer: the settings window
     function openSettings() { pop.open = false; Dock.openSettings("general", ""); }
-    function pollNow() { pEth.running = true; pUp.running = true; pBright.running = true; }   // Quick's states: Quick.watch
+    function pollNow() { pUp.running = true; pBright.running = true; }   // Quick's states: Quick.watch
     function run(cmd) { Quickshell.execDetached(cmd); }
     function later() { repoll.restart(); }
     Timer { id: repoll; interval: 1200; onTriggered: w.pollNow() }
-    // closed, only the bar icon's network state needs refreshing; Quick polls its own states (see Quick.watch)
-    Timer { interval: 8000; running: true; repeat: true; triggeredOnStart: true; onTriggered: if (pop.open) w.pollNow(); else pEth.running = true }
+    // Quick polls its own states (see Quick.watch); network and battery push theirs
+    Timer { interval: 8000; running: pop.open; repeat: true; onTriggered: w.pollNow() }
 
     function setMicVol(v) { if (source && source.audio) { source.audio.volume = v; if (source.audio.muted && v > 0) source.audio.muted = false; } }
     readonly property var mp: Mpris.players.values.find(x => x.isPlaying) ?? Mpris.players.values[0] ?? null
     function setVol(v) { if (sink && sink.audio) { sink.audio.volume = v; if (sink.audio.muted && v > 0) sink.audio.muted = false; } }
-    WheelHandler { onWheel: e => w.setVol(Math.max(0, Math.min(1, w.vol + (e.angleDelta.y > 0 ? 0.03 : -0.03)))) }
+    // 3% per wheel notch; a touchpad sends many small steps, so it moves in proportion
+    WheelHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+        onWheel: e => w.setVol(Math.max(0, Math.min(1, w.vol + e.angleDelta.y / 120 * 0.03))) }
 
     function nodeName(n) { return n ? (n.description || n.nickname || n.name || "") : ""; }
     // ---- audio device dropdowns (output / input) ----
@@ -68,7 +70,7 @@ Tile {
         if (kind === "out") Pipewire.preferredDefaultAudioSink = n; else Pipewire.preferredDefaultAudioSource = n;
         devOpen = false;
     }
-    function action(arg) { resetPage.stop(); step = 99; if (arg === "out" || arg === "in") { devKind = arg; devOpen = true; } pop.open = true; }   // `ipc call dock action quicksettings out`
+    function action(arg) { resetPage.stop(); step = 99; if (arg === "out" || arg === "in") { devKind = arg; devOpen = true; } if (arg === "wifi" || arg === "bt") listOpen = arg; pop.open = true; }   // `ipc call dock action quicksettings out`
     Connections { target: Dock; function onCloseAll() { w.devOpen = false; } }
 
     // What the panel shows: module order, hidden modules and the tiles of each zone all come from
@@ -79,6 +81,7 @@ Tile {
         switch (m) {
         case "shortcuts": return lay.shortcuts.length > 0;
         case "display": return hasBacklight;
+        case "battery": return Battery.present;
         case "player": return mp !== null;
         }
         return true;    // top / sound / mic
@@ -95,8 +98,6 @@ Tile {
     function tileIcon(id) { const m = Quick.meta(id); return m ? m.icon : "bolt"; }
 
     // ---------- backends ----------
-    Process { id: pEth; command: ["sh", "-c", "nmcli -t -f TYPE,STATE dev | grep -E '^(ethernet|wifi):' | head -1"]
-        stdout: StdioCollector { onStreamFinished: w.eth = text.indexOf(":connected") >= 0 } }
     Process { id: pUp; command: ["sh", "-c", "cut -d' ' -f1 /proc/uptime"]
         stdout: StdioCollector { onStreamFinished: {
             const s = Math.floor(parseFloat(text)), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
@@ -115,7 +116,7 @@ Tile {
     Row {
         id: icons
         anchors.centerIn: parent; spacing: 12
-        Icon { name: w.eth ? "lan" : "wifi_off"; size: 22; color: w.eth ? Theme.text : Theme.textDim }
+        Icon { name: Wifi.icon; size: 22; color: Wifi.online ? Theme.text : Theme.textDim }
         Icon { name: w.volMuted || w.vol === 0 ? "volume_off" : (w.vol < 0.4 ? "volume_down" : "volume_up"); size: 22 }
         Icon { name: w.bt && w.bt.enabled ? "bluetooth" : "bluetooth_disabled"; size: 22; color: w.bt && w.bt.enabled ? Theme.text : Theme.textDim }
     }
@@ -175,7 +176,8 @@ Tile {
 
     // module: connectivity card + top tiles (zones.conn / zones.top)
     function tileAct(t) {
-        if (t.id === "bt") { if (bt) bt.enabled = !bt.enabled; }
+        if (t.id === "wifi") Wifi.toggle();
+        else if (t.id === "bt") { if (bt) bt.enabled = !bt.enabled; }
         else if (t.tile) Quick.toggle(t.id);
     }
     // module: top block -- Network, Bluetooth, then every tile of zones.conn and zones.top, as equal tiles in two columns
@@ -189,11 +191,14 @@ Tile {
             width: parent.width; spacing: 10
             readonly property var tiles: {
                 const mk = id => ({ id: id, tile: true, icon: w.tileIcon(id), title: Quick.label(id), sub: w.tileSub(id), on: Quick.isOn(id) });
-                return [
-                    { id: "eth", tile: false, icon: "settings_ethernet", title: "Network", sub: w.eth ? "Ethernet" : "Disconnected", on: w.eth },
-                    { id: "bt", tile: false, icon: w.bt && w.bt.enabled ? "bluetooth" : "bluetooth_disabled", title: "Bluetooth",
+                // the wired tile makes room for Wi-Fi on a laptop that is not plugged into a network
+                const net = [];
+                if (Wifi.wired || !Wifi.hasWifi) net.push({ id: "eth", tile: false, icon: "settings_ethernet", title: "Network", sub: Wifi.wired ? "Ethernet" : "Disconnected", on: Wifi.wired });
+                if (Wifi.hasWifi) net.push({ id: "wifi", tile: false, more: true, icon: Wifi.enabled ? "wifi" : "wifi_off", title: "Wi-Fi", sub: Wifi.status, on: Wifi.enabled });
+                return net.concat([
+                    { id: "bt", tile: false, more: !!w.bt, icon: w.bt && w.bt.enabled ? "bluetooth" : "bluetooth_disabled", title: "Bluetooth",
                       sub: w.bt && w.bt.enabled ? (w.btConnected.length ? w.btConnected.map(d => d.name).join(", ") : "On") : "Off", on: w.bt ? w.bt.enabled : false }
-                ].concat(w.lay.conn.map(mk)).concat(w.lay.topWide !== "" ? [mk(w.lay.topWide)] : []).concat(w.lay.topSquares.map(mk));
+                ]).concat(w.lay.conn.map(mk)).concat(w.lay.topWide !== "" ? [mk(w.lay.topWide)] : []).concat(w.lay.topSquares.map(mk));
             }
             Repeater {
                 model: tg.tiles
@@ -208,13 +213,30 @@ Tile {
                     scale: tcm.pressed ? 0.97 : 1
                     Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
                     Dot { x: 12; anchors.verticalCenter: parent.verticalCenter; size: 40; icon: tc.modelData.icon; on: tc.modelData.on }
-                    Column { x: 62; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 70
+                    Column { x: 62; anchors.verticalCenter: parent.verticalCenter; width: parent.width - (tc.modelData.more ? 92 : 70)
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: tc.modelData.title; color: QsStyle.ink(tc.modelData.on)
                             font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: tc.modelData.sub; color: QsStyle.inkDim(tc.modelData.on)
                             font.family: Theme.font; font.pixelSize: 11 } }
                     MouseArea { id: tcm; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: w.tileAct(tc.modelData) }
+                    // Wi-Fi and Bluetooth: the tile switches it, the chevron lists the networks or devices
+                    Rectangle { visible: tc.modelData.more === true; width: 26; height: 26; radius: 13
+                        anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
+                        color: tcx.containsMouse ? Qt.rgba(0.5, 0.5, 0.5, 0.28) : "transparent"
+                        Icon { anchors.centerIn: parent; name: "expand_more"; size: 20; color: QsStyle.ink(tc.modelData.on); rotation: w.listOpen === tc.modelData.id ? 180 : 0
+                            Behavior on rotation { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } } }
+                        MouseArea { id: tcx; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: w.listOpen = w.listOpen === tc.modelData.id ? "" : tc.modelData.id } }
                 }
+            }
+            Card {
+                visible: w.listOpen === "wifi" && Wifi.hasWifi && Wifi.enabled
+                width: tg.width; height: nets.implicitHeight + 16
+                WifiList { id: nets; x: 8; y: 8; width: parent.width - 16; scanning: pop.open && w.listOpen === "wifi" && Wifi.enabled }
+            }
+            Card {
+                visible: w.listOpen === "bt" && !!w.bt && w.bt.enabled
+                width: tg.width; height: devs.implicitHeight + 16
+                BtList { id: devs; x: 8; y: 8; width: parent.width - 16; scanning: pop.open && w.listOpen === "bt" && !!w.bt && w.bt.enabled }
             }
         }
     }
@@ -261,6 +283,24 @@ Tile {
                 Text { text: "Display"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MacSlider { width: parent.width; icon: "brightness_medium"; value: w.brightness
                     onMoved: v => { w.brightness = v; w.run(["brightnessctl", "-c", "backlight", "set", Math.max(1, Math.round(v * 100)) + "%"]); } } }
+        }
+    }
+    // module: Battery (only with a laptop battery)
+    Component { id: cBattery
+        Card {
+            property int rank: 0
+            implicitHeight: height
+            width: parent.width; height: batCol.implicitHeight + 22
+            opacity: w.step > rank ? 1 : 0
+            transform: Translate { y: w.step > rank ? 0 : 12; Behavior on y { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } } }
+            Behavior on opacity { NumberAnimation { duration: 280 } }
+            Column { id: batCol; x: 12; y: 10; width: parent.width - 24; spacing: 8
+                Item { width: parent.width; height: 22
+                    Row { anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                        Icon { anchors.verticalCenter: parent.verticalCenter; name: Battery.icon; size: 18; color: Battery.tint }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: Battery.percent + "%"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold } }
+                    Text { anchors { right: parent.right; verticalCenter: parent.verticalCenter } text: Battery.status; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 11 } }
+                PowerModes { width: parent.width } }
         }
     }
     // module: Sound
@@ -382,7 +422,7 @@ Tile {
                         required property string modelData
                         required property int index
                         width: qs.width     // height follows the module's implicitHeight (an explicit height would resize the item)
-                        sourceComponent: ({ top: cTop, shortcuts: cShortcuts, display: cDisplay, sound: cSound, mic: cMic, player: cPlayer })[modelData]
+                        sourceComponent: ({ top: cTop, shortcuts: cShortcuts, display: cDisplay, battery: cBattery, sound: cSound, mic: cMic, player: cPlayer })[modelData]
                         onLoaded: item.rank = Qt.binding(() => modLoader.index)
                     }
                 }

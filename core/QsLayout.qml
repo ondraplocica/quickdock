@@ -4,18 +4,18 @@ import QtQuick
 // Shared layout logic for the quick-settings panel and its builder (core/QsBuilder.qml).
 // Config lives in dock.json -> widgetConfig.quicksettings; every key is optional and the defaults reproduce the
 // original fixed panel:
-//   order:  module ids, top to bottom       default ["top","shortcuts","display","sound","mic","player"]
+//   order:  module ids, top to bottom       default ["top","shortcuts","display","battery","sound","mic","player"]
 //   zones:  { top: [tile ids], conn: [...], shortcuts: [...] }
 //             top      = first tile is the wide "Focus"-style card, the rest are square tiles (max 4 in total)
 //             conn     = rows appended to the connectivity card (after the fixed Network + Bluetooth rows)
 //             shortcuts= 4-column grid
 //   custom: [{ id: "c_<n>", label, icon, cmd }]   user shortcut tiles (see Quick.qml)
-//   hidden: hidden module hide-ids ("top","shortcuts","display","out","mic","player") and hidden tile ids (legacy edit mode)
+//   hidden: hidden module hide-ids ("top","shortcuts","display","battery","out","mic","player") and hidden tile ids (legacy edit mode)
 // All functions are pure (they only read Dock.cfg / Quick), so a test harness can call them directly.
 QtObject {
     id: qsl
 
-    readonly property var defaultOrder: ["top", "shortcuts", "display", "sound", "mic", "player"]
+    readonly property var defaultOrder: ["top", "shortcuts", "display", "battery", "sound", "mic", "player"]
     readonly property var defaultZones: ({
         top:       ["dnd", "night", "dark"],
         conn:      ["vpn"],
@@ -31,6 +31,7 @@ QtObject {
         top:       { label: "Connectivity & toggles", icon: "toggle_on",         hid: "top",       tiles: true },
         shortcuts: { label: "Shortcuts",              icon: "apps",              hid: "shortcuts", tiles: true },
         display:   { label: "Display",                icon: "brightness_medium", hid: "display",   tiles: false },
+        battery:   { label: "Battery",                icon: "battery_5_bar",     hid: "battery",   tiles: false },
         sound:     { label: "Sound",                  icon: "volume_up",         hid: "out",       tiles: false },
         mic:       { label: "Microphone",             icon: "mic",               hid: "mic",       tiles: false },
         player:    { label: "Now Playing",            icon: "music_note",        hid: "player",    tiles: false } })
@@ -41,7 +42,8 @@ QtObject {
     function normOrder(o) {
         const out = [];
         (Array.isArray(o) ? o : []).forEach(m => { if (modules[m] && out.indexOf(m) < 0) out.push(m); });
-        defaultOrder.forEach(m => { if (out.indexOf(m) < 0) out.push(m); });
+        // a module missing from a saved order (added in an update) goes after the one it follows by default
+        defaultOrder.forEach((m, i) => { if (out.indexOf(m) < 0) out.splice(i ? out.indexOf(defaultOrder[i - 1]) + 1 : 0, 0, m); });
         return out;
     }
     // zones from config: unknown ids dropped, duplicates removed (first zone wins), capacity enforced;
