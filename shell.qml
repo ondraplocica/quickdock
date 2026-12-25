@@ -54,8 +54,8 @@ ShellRoot {
         zones = { left: clean(z.left), center: clean(z.center), right: clean(z.right) };
         segsAll = clean(all);
     }
-    onCfgChanged: rebuild()
-    Component.onCompleted: rebuild()
+    onCfgChanged: { checkMonitor(); rebuild(); }
+    Component.onCompleted: { checkMonitor(); rebuild(); }
 
     // One segment: optional background, divider, and its widgets.
     Component {
@@ -159,6 +159,14 @@ ShellRoot {
         }
     }
 
+    // The chosen monitor is not connected (an undocked laptop): the first screen shows the bar instead. Follows a plugged
+    // or unplugged monitor after a moment, with the dropdowns closed first (Hyprland 0.55 can crash if a bar goes away
+    // under an open one).
+    property bool monitorGone: false
+    function checkMonitor() { monitorGone = !!cfg.monitor && !Quickshell.screens.some(s => s.name === cfg.monitor); }
+    Connections { target: Quickshell; function onScreensChanged() { Dock.closeAll(); monitorTimer.restart(); } }
+    Timer { id: monitorTimer; interval: 600; onTriggered: root.checkMonitor() }
+
     Variants {
         model: Quickshell.screens   // windows are never rebuilt on config changes; `visible` selects the monitor
         PanelWindow {
@@ -166,6 +174,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             visible: !root.cfg.monitor || modelData.name === root.cfg.monitor
+                || (root.monitorGone && modelData === Quickshell.screens[0])
             anchors.bottom: !Dock.atTop
             anchors.top: Dock.atTop
             anchors.left: root.sections          // sections layout stretches across the screen
