@@ -86,8 +86,9 @@ live. The most useful keys:
 |---|---|---|
 | `position` | `"bottom"` / `"top"` | dropdowns open away from the dock |
 | `monitor` | e.g. `"DP-1"` | show the dock on this output only (omit to show it on every monitor) |
-| `scale` | `0.7` to `1.6` | scales the bar itself |
-| `dropdownScale` | `0.7` to `1.8` | scales the dropdowns |
+| `scale` | `0.5` to `1.6` | default bar scale |
+| `dropdownScale` | `0.5` to `1.8` | default dropdown scale |
+| `screens` | `{ "<output>": { "scale", "dropdownScale" } }` | per-screen bar and dropdown scale overrides (e.g. `"eDP-1"`, `"DP-1"`) |
 | `opacity` | `0.1` to `1` | bar fill opacity |
 | `panelOpacity` | `0.3` to `1` | dropdown / quick-settings opacity (lower = more blur behind) |
 | `glass` | `true` / `false` | Liquid Glass look for the bar, dropdowns and quick settings (off by default) |

@@ -83,7 +83,7 @@ ShellRoot {
                 visible: Dock.style === "bar" && seg.index > 0
                 // exactly one DEVICE pixel wide at any bar scale: a shape thinner than a pixel is only drawn when it
                 // happens to cover a pixel centre, so at scale 0.8 a 1 px line could vanish whenever the centred row shifted
-                width: 1 / Dock.uiScale; height: 28; color: Theme.hairlineHover
+                width: 1 / (QsWindow.window && QsWindow.window.uiScale ? QsWindow.window.uiScale : Dock.uiScale); height: 28; color: Theme.hairlineHover
                 x: -(root.segGap + width) / 2
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -188,12 +188,16 @@ ShellRoot {
             exclusiveZone: root.cfg.reserveSpace ? implicitHeight + Dock.appGap : 0     // appGap: space left before app windows
             color: "transparent"
 
+            readonly property real uiScale: (root.cfg, Dock.scaleFor(modelData.name))
+            readonly property real dropScale: (root.cfg, Dock.dropScaleFor(modelData.name))
+            readonly property int popGap: (root.cfg, Dock.popGapFor(modelData.name))
+
             readonly property real contentW: row.implicitWidth + (Dock.style === "bar" ? 2 * Theme.gap : 0)
             property real animW: contentW
             Behavior on animW { NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
 
-            implicitWidth: (Dock.fullWidth || root.sections) ? modelData.width : Math.ceil(animW * Dock.uiScale)
-            implicitHeight: Math.ceil((Theme.tileHeight + 2 * Theme.gap) * Dock.uiScale)
+            implicitWidth: (Dock.fullWidth || root.sections) ? modelData.width : Math.ceil(animW * win.uiScale)
+            implicitHeight: Math.ceil((Theme.tileHeight + 2 * Theme.gap) * win.uiScale)
             WlrLayershell.namespace: "quickdock"
             WlrLayershell.layer: WlrLayer.Top
 
@@ -253,7 +257,7 @@ ShellRoot {
             // Ask Hyprland where the bar really is (while glass is on): on start, when anything that places the bar
             // changes, and when a layer opens or closes or the monitors change. Debounced, as a compact bar's width
             // animates.
-            readonly property string placeKey: [Dock.glass, visible, width, height, Dock.position, Dock.edgeMargin,
+            readonly property string placeKey: [Dock.glass, visible, width, height, win.uiScale, Dock.position, Dock.edgeMargin,
                 Dock.sideMargin, Dock.fullWidth, root.sections].join()
             onPlaceKeyChanged: if (Dock.glass) placeTimer.restart()
             Connections {
@@ -300,9 +304,9 @@ ShellRoot {
             Item {
                 id: holder
                 anchors.centerIn: parent
-                width: (Dock.fullWidth || root.sections) ? win.width / Dock.uiScale : win.animW
+                width: (Dock.fullWidth || root.sections) ? win.width / win.uiScale : win.animW
                 height: Theme.tileHeight + 2 * Theme.gap
-                scale: Dock.uiScale
+                scale: win.uiScale
 
                 Loader {      // the "bar" style background on a glass bar (shows once the glass is ready)
                     anchors.fill: parent

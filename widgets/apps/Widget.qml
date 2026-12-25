@@ -19,9 +19,11 @@ Tile {
     property var menuApp: null
     property bool hovering: false
     property string hoverName: ""
+    readonly property real barScale: QsWindow.window && QsWindow.window.uiScale ? QsWindow.window.uiScale : Dock.uiScale
+    readonly property int barPopGap: QsWindow.window && QsWindow.window.popGap !== undefined ? QsWindow.window.popGap : Dock.popGap
     // Popups must never anchor to delegates (they get destroyed on rebuild -> compositor-side crash).
     // These two invisible items live as long as the widget and are moved under the icon instead.
-    Item { id: tipAnchor; readonly property real extra: (Dock.popGap - 2) / Dock.uiScale
+    Item { id: tipAnchor; readonly property real extra: (w.barPopGap - 2) / w.barScale
         y: Dock.popBelow ? 0 : -extra; width: 1; height: w.height + extra }
     Item { id: menuAnchor; y: 0; width: 1; height: w.height }
     property string query: ""
@@ -172,13 +174,13 @@ Tile {
         anchor.gravity: Dock.popBelow ? Edges.Bottom : Edges.Top
         anchor.adjustment: PopupAdjustment.Slide | PopupAdjustment.Flip
         color: "transparent"
-        implicitWidth: Math.ceil((tipLbl.implicitWidth + 20) * Dock.uiScale)
-        implicitHeight: Math.ceil(28 * Dock.uiScale)
+        implicitWidth: Math.ceil((tipLbl.implicitWidth + 20) * w.barScale)
+        implicitHeight: Math.ceil(28 * w.barScale)
         Rectangle {
             anchors.fill: parent; radius: height / 2
             color: Theme.popFill; border.width: 1; border.color: Theme.hairline
             Text { textFormat: Text.PlainText; id: tipLbl; anchors.centerIn: parent; text: w.hoverName; color: Theme.text
-                font.family: Theme.font; font.pixelSize: 11 * Dock.uiScale }
+                font.family: Theme.font; font.pixelSize: 11 * w.barScale }
         }
     }
 

@@ -72,12 +72,15 @@ PopupWindow {
     anchor.gravity: Dock.popBelow ? Edges.Bottom : Edges.Top
     anchor.adjustment: PopupAdjustment.Slide | PopupAdjustment.Flip
 
-    // Dock.dropScale, or less when the panel would be taller than the room beside the bar (small laptop screens)
+    readonly property real barScale: ghost.bar && ghost.bar.uiScale ? ghost.bar.uiScale : Dock.uiScale
+    readonly property real targetDropScale: ghost.bar && ghost.bar.dropScale ? ghost.bar.dropScale : Dock.dropScale
+    readonly property int barPopGap: ghost.bar && ghost.bar.popGap !== undefined ? ghost.bar.popGap : Dock.popGap
+    // targetDropScale, or less when the panel would be taller than the room beside the bar (small laptop screens)
     readonly property real fitScale: {
         const bar = ghost.bar;
-        if (!bar || !bar.screen || winHeight <= 0) return Dock.dropScale;
-        const room = bar.screen.height - bar.height - Dock.edgeMargin - Dock.popGap - 8;
-        return Math.min(Dock.dropScale, Math.max(0.5, room / winHeight));
+        if (!bar || !bar.screen || winHeight <= 0) return targetDropScale;
+        const room = bar.screen.height - bar.height - Dock.edgeMargin - barPopGap - 8;
+        return Math.min(targetDropScale, Math.max(0.5, room / winHeight));
     }
     implicitWidth: Math.round(panelWidth * pop.fitScale)
     implicitHeight: Math.round(winHeight * pop.fitScale)
@@ -114,7 +117,7 @@ PopupWindow {
     Item {
         id: ghost
         parent: pop.target
-        readonly property real extra: Dock.popGap / Dock.uiScale
+        readonly property real extra: pop.barPopGap / pop.barScale
         // the bar window this popover hangs from (shell.qml: scrX, scrY, screen)
         readonly property var bar: QsWindow.window
         x: 0
