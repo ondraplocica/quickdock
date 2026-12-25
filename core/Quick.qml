@@ -214,8 +214,18 @@ Singleton {
         target: Hyprland
         function onRawEvent(event) {
             if (event.name !== "activewindowv2") return;
-            Quickshell.execDetached([q.protonScript, "--focus-changed", event.data]);
-            q.userTiles.forEach(t => { if (t.hook) Quickshell.execDetached(t.hook.concat([event.data])); });
+            q.pendingFocus = event.data;   // coalesce bursts: only the latest focus in a 250 ms window is acted on
+            focusDebounce.restart();
+        }
+    }
+    property string pendingFocus: ""
+    Timer {
+        id: focusDebounce
+        interval: 250
+        onTriggered: {
+            const d = q.pendingFocus;
+            Quickshell.execDetached([q.protonScript, "--focus-changed", d]);
+            q.userTiles.forEach(t => { if (t.hook) Quickshell.execDetached(t.hook.concat([d])); });
         }
     }
 }

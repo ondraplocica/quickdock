@@ -8,6 +8,13 @@
 #
 # Needs: hyprctl, jq, flatpak. The app is started by protonpass-run (copying needs it). Float / size / position are Hyprland window rules, see "Proton Pass" in README.md.
 # The target monitor is "monitor" from config/dock.json, else the focused monitor.
+# --- pile-up guard (2026-12-04): focus events fire this on EVERY window change. Under load the hyprctl/jq calls below
+# stall, new events keep spawning more copies, and they multiplied until the box ran out of RAM. Run the focus path
+# one-at-a-time (drop the event if one is already running) and never longer than 5 s.
+if [ "$1" = "--focus-changed" ] && [ -z "$QD_FOCUS_GUARDED" ]; then
+    export QD_FOCUS_GUARDED=1
+    exec flock -n "${XDG_RUNTIME_DIR:-/tmp}/protonpass-toggle.focus.lock" timeout -k 1 5 "$0" "$@"
+fi
 CLASS=me.proton.Pass
 HIDDEN=special:protonpass
 CFG="$(dirname "$(readlink -f "$0")")/../config/dock.json"
