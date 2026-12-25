@@ -219,11 +219,13 @@ check "held text saved during the commit on open" "Y.md=y1 dirty=false unsaved=0
     W 150 t; echo "Y.md=$(cat Y.md) dirty=$(Q dirty 1) unsaved=$(Q unsaved 1) pending=$(ls "$P" | grep -c "^$(K Y)\..*\.json$")"')"
 
 # A held text on its way to the note when a newer text comes and the pending folder can be written again: the newer
-# one goes after it, even when another commit (the store's) runs between them.
+# one goes after it, even when another commit (the store's) runs between them. With the pending folder shut, the
+# text goes through the runtime folder and `commit`, not `commit-stdin`. The case says $NPY, not the path: pgrep -f also
+# sees the shell that runs it, and "notes.py commit" in its text would match until the wait gives up.
 check "newer text while a held one is on its way" "Z.md=z2 copies=0 text=z2 dirty=false unsaved=0" "$(r 'printf z0 > Z.md
     Q open 1 Z; t() { [ "$(Q ready 1)" = true ]; }; W 30 t; chmod 500 "$P"; touch "$SLOW"; Q edit 1 z1
-    t() { pgrep -f "notes[.]py commit-stdin" > /dev/null; }; W 150 t; chmod 700 "$P"; Q edit 1 z2; Q flush 1; rm -f "$SLOW"
-    python3 -I ~/quickdock/widgets/notes/notes.py commit "$P" "$R" > /dev/null
+    t() { pgrep -f "notes[.]py commit" > /dev/null; }; W 150 t; chmod 700 "$P"; Q edit 1 z2; Q flush 1; rm -f "$SLOW"
+    python3 -I $NPY commit "$P" "$R" > /dev/null
     t() { [ "$(cat Z.md)" = z2 ] && [ "$(Q dirty 1)" = false ] && ! pgrep -f "notes[.]py commit" > /dev/null; }; W 150 t
     echo "Z.md=$(cat Z.md) copies=$(ls | grep -c "^Z (conflict ") text=$(Q text 1) dirty=$(Q dirty 1) unsaved=$(Q unsaved 1)"')"
 
@@ -337,10 +339,11 @@ check "existed and lost" "existed=true lost=false lost=true LT.md=back lost=fals
 
 # One buffer opens 20 notes in turn, ten times over, then saves the last. Qt 6.10's JS engine crashes on an object that
 # has had keys added and deleted about 130 times, taking turns among 14 or more keys, as the buffer's runs and saves
-# had: the scene must neither crash nor be started again by Quickshell's crash handler.
+# had: the scene must neither crash nor be started again by Quickshell's crash handler. The scene opens the notes itself
+# (tour): 400 ipc calls take two minutes.
 check "20 notes in turn" "M20.md=last crashes=0 scene=same" "$(r 'c0=$(ls ~/.cache/quickshell/crashes 2>/dev/null | wc -l)
     p0=$(quickshell list -p "$HOME/'"$SCENE"'" -j 2>/dev/null | md5sum); Q make 0 M01 > /dev/null; RD 0
-    for k in $(seq 10); do for n in $(seq -w 1 20); do Q open 0 "M$n" > /dev/null; RD 0; done; done
+    Q tour 0 20 10 > /dev/null; t() { [ "$(Q touring)" = 0 ] && [ "$(Q ready 0)" = true ]; }; W 300 t
     Q edit 0 last > /dev/null; Q flush 0 > /dev/null; t() { [ "$(cat M20.md 2>/dev/null)" = last ]; }; W 50 t
     c=$(( $(ls ~/.cache/quickshell/crashes 2>/dev/null | wc -l) - c0 ))
     [ "$(quickshell list -p "$HOME/'"$SCENE"'" -j 2>/dev/null | md5sum)" = "$p0" ] && s=same || s=other
