@@ -54,8 +54,8 @@ ShellRoot {
         zones = { left: clean(z.left), center: clean(z.center), right: clean(z.right) };
         segsAll = clean(all);
     }
-    onCfgChanged: rebuild()
-    Component.onCompleted: rebuild()
+    onCfgChanged: { checkMonitor(); rebuild(); }
+    Component.onCompleted: { checkMonitor(); rebuild(); }
 
     // One segment: optional background, divider, and its widgets.
     Component {
@@ -83,7 +83,7 @@ ShellRoot {
                 visible: Dock.style === "bar" && seg.index > 0
                 // exactly one DEVICE pixel wide at any bar scale: a shape thinner than a pixel is only drawn when it
                 // happens to cover a pixel centre, so at scale 0.8 a 1 px line could vanish whenever the centred row shifted
-                width: 1 / Dock.uiScale; height: 28; color: Theme.hairlineHover
+                width: 1 / (QsWindow.window && QsWindow.window.uiScale ? QsWindow.window.uiScale : Dock.uiScale); height: 28; color: Theme.hairlineHover
                 x: -(root.segGap + width) / 2
                 anchors.verticalCenter: parent.verticalCenter
             }
@@ -159,6 +159,14 @@ ShellRoot {
         }
     }
 
+    // The chosen monitor is not connected (an undocked laptop): the first screen shows the bar instead. Follows a plugged
+    // or unplugged monitor after a moment, with the dropdowns closed first (Hyprland 0.55 can crash if a bar goes away
+    // under an open one).
+    property bool monitorGone: false
+    function checkMonitor() { monitorGone = !!cfg.monitor && !Quickshell.screens.some(s => s.name === cfg.monitor); }
+    Connections { target: Quickshell; function onScreensChanged() { Dock.closeAll(); monitorTimer.restart(); } }
+    Timer { id: monitorTimer; interval: 600; onTriggered: root.checkMonitor() }
+
     Variants {
         model: Quickshell.screens   // windows are never rebuilt on config changes; `visible` selects the monitor
         PanelWindow {
@@ -166,6 +174,7 @@ ShellRoot {
             required property var modelData
             screen: modelData
             visible: !root.cfg.monitor || modelData.name === root.cfg.monitor
+                || (root.monitorGone && modelData === Quickshell.screens[0])
             anchors.bottom: !Dock.atTop
             anchors.top: Dock.atTop
             anchors.left: root.sections          // sections layout stretches across the screen
@@ -179,12 +188,16 @@ ShellRoot {
             exclusiveZone: root.cfg.reserveSpace ? implicitHeight + Dock.appGap : 0     // appGap: space left before app windows
             color: "transparent"
 
+            readonly property real uiScale: (root.cfg, Dock.scaleFor(modelData.name))
+            readonly property real dropScale: (root.cfg, Dock.dropScaleFor(modelData.name))
+            readonly property int popGap: (root.cfg, Dock.popGapFor(modelData.name))
+
             readonly property real contentW: row.implicitWidth + (Dock.style === "bar" ? 2 * Theme.gap : 0)
             property real animW: contentW
             Behavior on animW { NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
 
-            implicitWidth: (Dock.fullWidth || root.sections) ? modelData.width : Math.ceil(animW * Dock.uiScale)
-            implicitHeight: Math.ceil((Theme.tileHeight + 2 * Theme.gap) * Dock.uiScale)
+            implicitWidth: (Dock.fullWidth || root.sections) ? modelData.width : Math.ceil(animW * win.uiScale)
+            implicitHeight: Math.ceil((Theme.tileHeight + 2 * Theme.gap) * win.uiScale)
             WlrLayershell.namespace: "quickdock"
             WlrLayershell.layer: WlrLayer.Top
 
@@ -244,7 +257,7 @@ ShellRoot {
             // Ask Hyprland where the bar really is (while glass is on): on start, when anything that places the bar
             // changes, and when a layer opens or closes or the monitors change. Debounced, as a compact bar's width
             // animates.
-            readonly property string placeKey: [Dock.glass, visible, width, height, Dock.position, Dock.edgeMargin,
+            readonly property string placeKey: [Dock.glass, visible, width, height, win.uiScale, Dock.position, Dock.edgeMargin,
                 Dock.sideMargin, Dock.fullWidth, root.sections].join()
             onPlaceKeyChanged: if (Dock.glass) placeTimer.restart()
             Connections {
@@ -291,9 +304,9 @@ ShellRoot {
             Item {
                 id: holder
                 anchors.centerIn: parent
-                width: (Dock.fullWidth || root.sections) ? win.width / Dock.uiScale : win.animW
+                width: (Dock.fullWidth || root.sections) ? win.width / win.uiScale : win.animW
                 height: Theme.tileHeight + 2 * Theme.gap
-                scale: Dock.uiScale
+                scale: win.uiScale
 
                 Loader {      // the "bar" style background on a glass bar (shows once the glass is ready)
                     anchors.fill: parent

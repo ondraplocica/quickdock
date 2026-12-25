@@ -8,7 +8,9 @@ Tile {
     interactive: false
     readonly property var items: SystemTray.items.values
     property var activeMenu: null
-    Item { id: menuGhost; readonly property real extra: Dock.popGap / Dock.uiScale
+    readonly property real barScale: QsWindow.window && QsWindow.window.uiScale ? QsWindow.window.uiScale : Dock.uiScale
+    readonly property int barPopGap: QsWindow.window && QsWindow.window.popGap !== undefined ? QsWindow.window.popGap : Dock.popGap
+    Item { id: menuGhost; readonly property real extra: w.barPopGap / w.barScale
         y: Dock.popBelow ? 0 : -extra; width: 1; height: w.height + extra }
     // One menu anchor on a stable item (anchoring to per-icon delegates crashes when icons come and go).
     QsMenuAnchor { id: trayMenu; menu: w.activeMenu; anchor.item: menuGhost; anchor.edges: Dock.popBelow ? Edges.Bottom : Edges.Top; anchor.gravity: Dock.popBelow ? Edges.Bottom : Edges.Top }

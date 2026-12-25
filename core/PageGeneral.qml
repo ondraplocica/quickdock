@@ -1,12 +1,13 @@
 import QtQuick
 import Quickshell
+import "scales.js" as Scales
 
 // Settings -> General: where the dock sits and how the bar and dropdowns look. Every change saves immediately.
 Item {
     id: pg
     property var host: null
     // the Live glass row shows only where live glass can run; with it off, nothing else re-checks a runtime change
-    Component.onCompleted: Dock.checkLiveGlass()
+    Component.onCompleted: { Dock.checkLiveGlass(); refreshScreens(); }
 
     function save(patch) { Dock.save(patch); }
     // the sides used to follow the edge gap; pin them the first time the edge changes so the two stay independent
@@ -31,14 +32,28 @@ Item {
     component Step: Row {
         id: stp
         property string valueText: ""
+        property bool dim: false
         signal minus()
         signal plus()
         spacing: 8
         IconButton { width: 30; height: 30; radius: 15; icon: "remove"; onClicked: stp.minus() }
         Text { anchors.verticalCenter: parent.verticalCenter; width: 56; horizontalAlignment: Text.AlignHCenter
-            text: stp.valueText; color: Theme.text; font.family: Theme.font; font.pixelSize: 13; font.features: { "tnum": 1 } }
+            text: stp.valueText; color: stp.dim ? Theme.textDim : Theme.text; font.family: Theme.font; font.pixelSize: 13; font.features: { "tnum": 1 } }
         IconButton { width: 30; height: 30; radius: 15; icon: "add"; onClicked: stp.plus() }
     }
+    property var screenRows: []
+    property string _screenKey: ""
+    function refreshScreens() {
+        const list = Scales.screenList(
+            Array.prototype.map.call(Quickshell.screens, s => ({ name: s.name, width: s.width, height: s.height })),
+            Dock.cfg);
+        const key = JSON.stringify(list);
+        if (key === _screenKey) return;
+        _screenKey = key;
+        screenRows = list;
+    }
+    Connections { target: Quickshell; function onScreensChanged() { pg.refreshScreens(); } }
+    Connections { target: Dock; function onCfgChanged() { pg.refreshScreens(); } }
 
     Flickable {
         id: fl
@@ -101,7 +116,7 @@ Item {
                         onPicked: v => pg.save({ squareCorners: v === "square" }) } }
                 SetRow { label: "Bar scale"
                     Step { valueText: Math.round(Dock.uiScale * 100) + "%"
-                        onMinus: pg.save({ scale: Math.max(0.7, pg.round2(Dock.uiScale - 0.05)) })
+                        onMinus: pg.save({ scale: Math.max(0.5, pg.round2(Dock.uiScale - 0.05)) })
                         onPlus: pg.save({ scale: Math.min(1.6, pg.round2(Dock.uiScale + 0.05)) }) } }
                 // with Glass on the glass tint (Theme page) replaces opacity, which stays as it was for when Glass goes off
                 SetRow { label: "Bar opacity"; visible: !Dock.glass
@@ -118,13 +133,59 @@ Item {
                 width: parent.width; title: "Dropdowns"
                 SetRow { label: "Dropdown scale"
                     Step { valueText: Math.round(Dock.dropScale * 100) + "%"
-                        onMinus: pg.save({ dropdownScale: Math.max(0.7, pg.round2(Dock.dropScale - 0.05)) })
+                        onMinus: pg.save({ dropdownScale: Math.max(0.5, pg.round2(Dock.dropScale - 0.05)) })
                         onPlus: pg.save({ dropdownScale: Math.min(1.8, pg.round2(Dock.dropScale + 0.05)) }) } }
                 // likewise for `panelOpacity`
                 SetRow { label: "Dropdown opacity"; visible: !Dock.glass
                     Step { valueText: Math.round(QsStyle.alpha * 100) + "%"
                         onMinus: pg.save({ panelOpacity: Math.max(0.30, pg.round2(QsStyle.alpha - 0.05)) })
                         onPlus: pg.save({ panelOpacity: Math.min(1.0, pg.round2(QsStyle.alpha + 0.05)) }) } }
+            }
+
+            SetCard {
+                width: parent.width; title: "Size per screen"; visible: pg.screenRows.length > 0
+                Repeater {
+                    model: pg.screenRows
+                    delegate: SetRow {
+                        id: sr
+                        required property var modelData
+                        readonly property string sname: modelData.name
+                        readonly property bool barCustom: Scales.hasOverride(Dock.cfg, sname, "scale")
+                        readonly property bool dropCustom: Scales.hasOverride(Dock.cfg, sname, "dropdownScale")
+                        readonly property bool anyCustom: barCustom || dropCustom
+                        readonly property real barScale: Scales.scaleFor(Dock.cfg, sname)
+                        readonly property real dropScale: Scales.dropScaleFor(Dock.cfg, sname)
+                        label: modelData.connected
+                            ? (sname + "  (" + modelData.width + "×" + modelData.height + ")")
+                            : (sname + "  (disconnected)")
+                        Row {
+                            spacing: 16
+                            Row { spacing: 8
+                                Text { anchors.verticalCenter: parent.verticalCenter; text: "Bar"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 }
+                                Step {
+                                    valueText: Math.round(sr.barScale * 100) + "%"
+                                    dim: !sr.barCustom
+                                    onMinus: Dock.saveScreen(sr.sname, { scale: Math.max(0.5, pg.round2(sr.barScale - 0.05)) })
+                                    onPlus: Dock.saveScreen(sr.sname, { scale: Math.min(1.6, pg.round2(sr.barScale + 0.05)) })
+                                }
+                            }
+                            Row { spacing: 8
+                                Text { anchors.verticalCenter: parent.verticalCenter; text: "Dropdowns"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 12 }
+                                Step {
+                                    valueText: Math.round(sr.dropScale * 100) + "%"
+                                    dim: !sr.dropCustom
+                                    onMinus: Dock.saveScreen(sr.sname, { dropdownScale: Math.max(0.5, pg.round2(sr.dropScale - 0.05)) })
+                                    onPlus: Dock.saveScreen(sr.sname, { dropdownScale: Math.min(1.8, pg.round2(sr.dropScale + 0.05)) })
+                                }
+                            }
+                            IconButton {
+                                width: 30; height: 30; radius: 15; icon: "restart_alt"
+                                enabled: sr.anyCustom; opacity: sr.anyCustom ? 1 : 0.25
+                                onClicked: Dock.saveScreen(sr.sname, { scale: null, dropdownScale: null })
+                            }
+                        }
+                    }
+                }
             }
 
             SetCard {

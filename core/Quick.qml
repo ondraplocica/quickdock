@@ -167,8 +167,11 @@ Singleton {
     Timer { id: repoll; interval: 1200; onTriggered: q.poll() }
     function later() { repoll.restart(); }
 
-    Process { id: pNight; command: ["hyprctl", "hyprsunset", "temperature"]
-        stdout: StdioCollector { onStreamFinished: { const t = parseInt(text); q.nightOn = !isNaN(t) && t < 5500; } } }
+    Process { id: pNight; command: ["sh", "-c", "t=$(hyprctl hyprsunset temperature 2>/dev/null); case \"$t\" in ''|*[!0-9]*) dms ipc call night status 2>/dev/null ;; *) printf '%s\\n' \"$t\" ;; esac"]
+        stdout: StdioCollector { onStreamFinished: {
+            const t = parseInt(text);
+            q.nightOn = !isNaN(t) ? t < 5500 : /Night mode:\s*enabled/i.test(text);
+        } } }
     Process { id: pDark; command: ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"]
         stdout: StdioCollector { onStreamFinished: q.darkOn = text.indexOf("dark") >= 0 } }
     Process { id: pVpn; command: ["sh", "-c", "tailscale status --json 2>/dev/null | jq -r .BackendState"]
@@ -184,7 +187,7 @@ Singleton {
     function toggle(id) {
         switch (id) {
         case "dnd": run(["dms", "ipc", "call", "notifications", "toggleDoNotDisturb"]); later(); break;
-        case "night": run(["hyprctl", "hyprsunset", nightOn ? "identity" : "temperature"].concat(nightOn ? [] : ["4000"])); later(); break;
+        case "night": run(["sh", "-c", "t=$(hyprctl hyprsunset temperature 2>/dev/null); case \"$t\" in ''|*[!0-9]*) dms ipc call night toggle ;; *) hyprctl hyprsunset \"$1\" ${2:+\"$2\"} ;; esac", "_", nightOn ? "identity" : "temperature", nightOn ? "" : "4000"]); later(); break;
         case "dark": run(["gsettings", "set", "org.gnome.desktop.interface", "color-scheme", darkOn ? "default" : "prefer-dark"]); later(); break;
         case "vpn": run(["tailscale", vpnOn ? "down" : "up"]); later(); break;
         case "awake": awakeProc.running = !awakeProc.running; break;
@@ -214,8 +217,18 @@ Singleton {
         target: Hyprland
         function onRawEvent(event) {
             if (event.name !== "activewindowv2") return;
-            Quickshell.execDetached([q.protonScript, "--focus-changed", event.data]);
-            q.userTiles.forEach(t => { if (t.hook) Quickshell.execDetached(t.hook.concat([event.data])); });
+            q.pendingFocus = event.data;   // coalesce bursts: only the latest focus in a 250 ms window is acted on
+            focusDebounce.restart();
+        }
+    }
+    property string pendingFocus: ""
+    Timer {
+        id: focusDebounce
+        interval: 250
+        onTriggered: {
+            const d = q.pendingFocus;
+            Quickshell.execDetached([q.protonScript, "--focus-changed", d]);
+            q.userTiles.forEach(t => { if (t.hook) Quickshell.execDetached(t.hook.concat([d])); });
         }
     }
 }

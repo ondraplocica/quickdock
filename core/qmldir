@@ -34,3 +34,8 @@ Job 1.0 Job.qml
 GlassBackdrop 1.0 GlassBackdrop.qml
 GlassPanel 1.0 GlassPanel.qml
 BarGlass 1.0 BarGlass.qml
+singleton Battery 1.0 Battery.qml
+singleton Wifi 1.0 Wifi.qml
+PowerModes 1.0 PowerModes.qml
+WifiList 1.0 WifiList.qml
+BtList 1.0 BtList.qml

@@ -8,6 +8,7 @@ Item {
     property string icon: ""
     property real value: 0
     property bool dim: false          // e.g. muted
+    property bool iconClickable: true // left 42 px toggles iconClicked() (e.g. mute); false = full-width drag
     signal moved(real v)
     signal iconClicked()
     implicitHeight: 44
@@ -35,8 +36,8 @@ Item {
         id: drag
         anchors.fill: parent; cursorShape: Qt.PointingHandCursor
         function set(mx) { s.moved(Math.max(0, Math.min(1, mx / width))); }
-        onPressed: m => { if (m.x > 42) set(m.x); }
-        onPositionChanged: m => { if (pressed && m.x > 6) set(m.x); }
-        onClicked: m => { if (m.x <= 42) s.iconClicked(); }
+        onPressed: m => { if (!s.iconClickable || m.x > 42) set(m.x); }
+        onPositionChanged: m => { if (pressed && (!s.iconClickable || m.x > 6)) set(m.x); }
+        onClicked: m => { if (s.iconClickable && m.x <= 42) s.iconClicked(); }
     }
 }

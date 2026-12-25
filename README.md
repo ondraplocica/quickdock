@@ -86,8 +86,9 @@ live. The most useful keys:
 |---|---|---|
 | `position` | `"bottom"` / `"top"` | dropdowns open away from the dock |
 | `monitor` | e.g. `"DP-1"` | show the dock on this output only (omit to show it on every monitor) |
-| `scale` | `0.7` to `1.6` | scales the bar itself |
-| `dropdownScale` | `0.7` to `1.8` | scales the dropdowns |
+| `scale` | `0.5` to `1.6` | default bar scale |
+| `dropdownScale` | `0.5` to `1.8` | default dropdown scale |
+| `screens` | `{ "<output>": { "scale", "dropdownScale" } }` | per-screen bar and dropdown scale overrides (e.g. `"eDP-1"`, `"DP-1"`) |
 | `opacity` | `0.1` to `1` | bar fill opacity |
 | `panelOpacity` | `0.3` to `1` | dropdown / quick-settings opacity (lower = more blur behind) |
 | `glass` | `true` / `false` | Liquid Glass look for the bar, dropdowns and quick settings (off by default) |
@@ -124,6 +125,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `nowplaying` | MPRIS art, equalizer, progress | |
 | `nextevent` | Next calendar event with a countdown | calendar as for `clock` |
 | `sysstats` | CPU/RAM with sparkline; click for memory by app, Close and Lower | |
+| `battery` | Laptop battery level; time left, power draw, health and power mode in the dropdown. Takes no space without a battery | `upower`; power modes: `tuned-ppd` or `power-profiles-daemon` |
 | `gpu` | NVIDIA temperature + utilisation | `nvidia-smi` |
 | `network` | Live up/down speed + 60 s graph, interface, IP | |
 | `tray` | StatusNotifier tray icons | |
@@ -144,7 +146,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `terminal` | A command line in a dropdown: output underneath, history, Stop; the Terminal button opens the command in a real terminal (`quickshell ipc call dock toggle terminal` for a key) | `python3`, `bash` |
 | `privacy` | Mic / camera / screen-share indicator | |
 | `quickconvert` | Currency and unit converter | |
-| `quicksettings` | Control-Center style panel: Network/Bluetooth, toggles, shortcuts, Display / Sound / Microphone sliders, media player, settings page | |
+| `quicksettings` | Control-Center style panel: Network, Wi-Fi and Bluetooth (with lists to connect from), toggles, shortcuts, Battery and power mode, Display / Sound / Microphone sliders, media player, settings page | |
 | `qtile` | A single quick toggle on the dock: `qtile:night`, `qtile:dark`, `qtile:vpn`, `qtile:awake` | `hyprsunset` for night |
 | `claude` | Claude usage: 5-hour / 7-day limit ring, cost and token bars | Claude Code logged in (`~/.claude/.credentials.json`); uses `get-claude-usage` from the claudeCodeUsage plugin (MIT, see NOTICE.md) |
 | `antigravity` | Antigravity 5-hour and weekly quota per model group | an Antigravity / `agy` process running (reads its local server; shows the last reading otherwise) |

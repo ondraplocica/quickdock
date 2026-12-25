@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 
-// Glass panel that opens next to a Tile (above a bottom dock, below a top dock) and follows Dock.dropScale.
+// Glass panel that opens next to a Tile (above a bottom dock, below a top dock) and follows Dock.dropScale (see fitScale).
 // Declare as a child of the widget:
 //   Popover { id: pop; target: w; panelWidth: 320; panelHeight: 200; ...content... }
 // Toggle with `pop.open = !pop.open`. Click-outside closes it (Hyprland focus grab).
@@ -72,8 +72,18 @@ PopupWindow {
     anchor.gravity: Dock.popBelow ? Edges.Bottom : Edges.Top
     anchor.adjustment: PopupAdjustment.Slide | PopupAdjustment.Flip
 
-    implicitWidth: Math.round(panelWidth * Dock.dropScale)
-    implicitHeight: Math.round(winHeight * Dock.dropScale)
+    readonly property real barScale: ghost.bar && ghost.bar.uiScale ? ghost.bar.uiScale : Dock.uiScale
+    readonly property real targetDropScale: ghost.bar && ghost.bar.dropScale ? ghost.bar.dropScale : Dock.dropScale
+    readonly property int barPopGap: ghost.bar && ghost.bar.popGap !== undefined ? ghost.bar.popGap : Dock.popGap
+    // targetDropScale, or less when the panel would be taller than the room beside the bar (small laptop screens)
+    readonly property real fitScale: {
+        const bar = ghost.bar;
+        if (!bar || !bar.screen || winHeight <= 0) return targetDropScale;
+        const room = bar.screen.height - bar.height - Dock.edgeMargin - barPopGap - 8;
+        return Math.min(targetDropScale, Math.max(0.5, room / winHeight));
+    }
+    implicitWidth: Math.round(panelWidth * pop.fitScale)
+    implicitHeight: Math.round(winHeight * pop.fitScale)
     // Height changes while open (a section that unfolds) roll the panel out and back instead of jumping. The window
     // resizes once, never per frame: it grows at once and the body's height follows (shownHeight); it shrinks after
     // the body has rolled up (shrinkTimer).
@@ -107,7 +117,7 @@ PopupWindow {
     Item {
         id: ghost
         parent: pop.target
-        readonly property real extra: Dock.popGap / Dock.uiScale
+        readonly property real extra: pop.barPopGap / pop.barScale
         // the bar window this popover hangs from (shell.qml: scrX, scrY, screen)
         readonly property var bar: QsWindow.window
         x: 0
@@ -246,7 +256,7 @@ PopupWindow {
         offset = Qt.point(x - bar.scrX, y - bar.scrY);
     }
     // Screen position and scale of `item`'s top-left corner, for a GlassPanel in this popover (the open animation
-    // scales the body, the content is scaled by Dock.dropScale).
+    // scales the body, the content is scaled by fitScale).
     function glassAt(item) {
         let s = 1;
         for (let p = item; p; p = p.parent) {
@@ -306,8 +316,8 @@ PopupWindow {
         anchors.right: parent.right
         anchors.top: Dock.popBelow ? parent.top : undefined
         anchors.bottom: Dock.popBelow ? undefined : parent.bottom
-        height: pop.shownHeight * Dock.dropScale
-        radius: Theme.dockRadius * Dock.dropScale
+        height: pop.shownHeight * pop.fitScale
+        radius: Theme.dockRadius * pop.fitScale
         // every dropdown shares the quick-settings surface: tinted Material panel, opacity = Dock "Panel opacity"
         // (the compositor blurs what shows through). `fancy`/`glassAlpha` are kept only so old callers still load.
         color: pop.bare || pop.glassShown ? "transparent" : QsStyle.panel
@@ -333,7 +343,7 @@ PopupWindow {
                 screenX: at ? at.x : 0
                 screenY: at ? at.y : 0
                 screenScale: at ? at.s : 1
-                radius: pop.bare ? (Theme.square ? 12 : QsStyle.panelRadius) * Dock.dropScale : body.radius
+                radius: pop.bare ? (Theme.square ? 12 : QsStyle.panelRadius) * pop.fitScale : body.radius
                 tintColor: Theme.glassTintColor
                 dark: Theme.glassDark
                 tint: pop.glassNeutral ? 0 : Dock.glassPopTint
@@ -350,7 +360,7 @@ PopupWindow {
             id: inner
             width: pop.panelWidth
             height: pop.panelHeight
-            scale: Dock.dropScale
+            scale: pop.fitScale
             transformOrigin: Item.TopLeft
         }
     }

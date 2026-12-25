@@ -1,0 +1,7 @@
+{
+  "id": "battery",
+  "name": "Battery",
+  "description": "Laptop battery level, time left and power draw; the dropdown has battery health and the power mode. Takes no space on a machine without a battery",
+  "version": "0.1.0",
+  "icon": "battery_5_bar"
+}

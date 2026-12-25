@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import "glass/glass.js" as Glass
+import "scales.js" as Scales
 
 // Live view of config/dock.json (falls back to config/dock.default.json). Read `Dock.cfg`; change with `Dock.save({...})`.
 // The file is watched, so hand edits and saves both flow back into `cfg`.
@@ -14,9 +15,13 @@ Singleton {
     // Layout options (all optional in dock.json)
     readonly property string position: cfg.position === "top" ? "top" : "bottom"
     readonly property bool atTop: position === "top"
-    readonly property real uiScale: Math.max(0.7, Math.min(1.6, cfg.scale || 1))
+    readonly property real uiScale: Scales.scaleFor(cfg, "")
     // dropdownScale is independent; until you set it, dropdowns follow the bar scale
-    readonly property real dropScale: Math.max(0.7, Math.min(1.8, cfg.dropdownScale !== undefined ? cfg.dropdownScale : uiScale))
+    readonly property real dropScale: Scales.dropScaleFor(cfg, "")
+    function scaleFor(name) { return Scales.scaleFor(cfg, name); }
+    function dropScaleFor(name) { return Scales.dropScaleFor(cfg, name); }
+    function popGapFor(name) { return Math.round(style === "pills" ? 0 : 8 * scaleFor(name)) + 8; }
+    function hasScreenOverride(name, key) { return Scales.hasOverride(cfg, name, key); }
     readonly property real edgeMargin: cfg.margin !== undefined ? cfg.margin : (cfg.marginBottom !== undefined ? cfg.marginBottom : 14)
     // left / right gap; only used when the bar spans the screen (sections layout, not full width). Falls back to the edge gap.
     readonly property real sideMargin: cfg.sideMargin !== undefined ? cfg.sideMargin : edgeMargin
@@ -134,6 +139,16 @@ Singleton {
     }
     // a DesktopEntry or DesktopAction (instead of entry.execute(), which starts it inside the service)
     function launchEntry(e) { if (e) launch(e.command, e.workingDirectory || ""); }
+    // Save a per-screen override under `screens.<name>`; keys set to null/undefined are cleared.
+    function saveScreen(name, patch) {
+        if (!name) return;
+        const next = Object.assign({}, cfg);
+        const s = Scales.patchScreen(cfg, name, patch);
+        if (Object.keys(s).length) next.screens = s; else delete next.screens;
+        cfg = next;
+        userConfig = true;
+        file.setText(JSON.stringify(next, null, 2) + "\n");
+    }
     // Merge into one widget's block of widgetConfig and save.
     function saveWidget(id, patch) {
         const wc = Object.assign({}, cfg.widgetConfig || {});
