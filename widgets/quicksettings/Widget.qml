@@ -104,21 +104,27 @@ Tile {
             const part = (n, u) => n + " " + u + (n === 1 ? "" : "s");
             w.uptimeText = "up " + (d ? part(d, "day") + ", " : "") + (h ? part(h, "hour") + ", " : "") + part(m, "minute");
         } } }
-    Process { id: pBright; command: ["sh", "-c", "brightnessctl -m -c backlight 2>/dev/null | head -1"]
+    Process { id: pBright; running: true; command: ["sh", "-c", "brightnessctl -m -c backlight 2>/dev/null | head -1"]
         stdout: StdioCollector { onStreamFinished: {
             const f = text.trim().split(",");
             w.hasBacklight = f.length >= 4;
-            if (w.hasBacklight) w.brightness = parseInt(f[3]) / 100;
+            if (w.hasBacklight && !pSetBright.running && !brightFlush.running && w.pendingBright < 0) w.brightness = parseInt(f[3]) / 100;
         } } }
     property int pendingBright: -1
     Process { id: pSetBright
-        onExited: if (w.pendingBright >= 0) { const p = w.pendingBright; w.pendingBright = -1; command = ["brightnessctl", "-c", "backlight", "set", p + "%"]; running = true; } }
-    function setBrightness(v) {
-        w.brightness = v;
-        const p = Math.max(1, Math.round(v * 100));
-        if (pSetBright.running) { pendingBright = p; return; }
+        onRunningChanged: if (!running && w.pendingBright >= 0) brightFlush.restart() }
+    Timer { id: brightFlush; interval: 25; onTriggered: w.flushBrightness() }
+    function flushBrightness() {
+        if (pSetBright.running || pendingBright < 0) return;
+        const p = pendingBright;
+        pendingBright = -1;
         pSetBright.command = ["brightnessctl", "-c", "backlight", "set", p + "%"];
         pSetBright.running = true;
+    }
+    function setBrightness(v) {
+        w.brightness = v;
+        pendingBright = Math.max(1, Math.round(v * 100));
+        if (!pSetBright.running && !brightFlush.running) flushBrightness();
     }
     Process { id: pName; command: ["sh", "-c", "getent passwd $USER | cut -d: -f5 | cut -d, -f1"]; running: true
         stdout: StdioCollector { onStreamFinished: if (text.trim()) w.fullName = text.trim() } }
@@ -289,13 +295,15 @@ Tile {
         Card {
             property int rank: 0
             implicitHeight: height
-            width: parent.width; height: 66
+            width: parent.width; height: dispCol.implicitHeight + 22
             opacity: w.step > rank ? 1 : 0
             transform: Translate { y: w.step > rank ? 0 : 12; Behavior on y { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } } }
             Behavior on opacity { NumberAnimation { duration: 280 } }
-            Column { x: 12; y: 10; width: parent.width - 24; spacing: 6
-                Text { text: "Display"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
-                MacSlider { width: parent.width; icon: "brightness_medium"; value: w.brightness
+            Column { id: dispCol; x: 12; y: 10; width: parent.width - 24; spacing: 6
+                Item { width: parent.width; height: 20
+                    Text { anchors.verticalCenter: parent.verticalCenter; text: "Display"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { anchors { right: parent.right; verticalCenter: parent.verticalCenter } text: Math.round(w.brightness * 100) + "%"; color: QsStyle.textDim; font.family: Theme.font; font.pixelSize: 11 } }
+                MacSlider { width: parent.width; icon: "brightness_medium"; iconClickable: false; value: w.brightness
                     onMoved: v => w.setBrightness(v) } }
         }
     }
