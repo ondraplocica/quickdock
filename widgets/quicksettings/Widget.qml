@@ -110,6 +110,16 @@ Tile {
             w.hasBacklight = f.length >= 4;
             if (w.hasBacklight) w.brightness = parseInt(f[3]) / 100;
         } } }
+    property int pendingBright: -1
+    Process { id: pSetBright
+        onExited: if (w.pendingBright >= 0) { const p = w.pendingBright; w.pendingBright = -1; command = ["brightnessctl", "-c", "backlight", "set", p + "%"]; running = true; } }
+    function setBrightness(v) {
+        w.brightness = v;
+        const p = Math.max(1, Math.round(v * 100));
+        if (pSetBright.running) { pendingBright = p; return; }
+        pSetBright.command = ["brightnessctl", "-c", "backlight", "set", p + "%"];
+        pSetBright.running = true;
+    }
     Process { id: pName; command: ["sh", "-c", "getent passwd $USER | cut -d: -f5 | cut -d, -f1"]; running: true
         stdout: StdioCollector { onStreamFinished: if (text.trim()) w.fullName = text.trim() } }
     // ---------- dock tile ----------
@@ -176,8 +186,8 @@ Tile {
 
     // module: connectivity card + top tiles (zones.conn / zones.top)
     function tileAct(t) {
-        if (t.id === "wifi") Wifi.toggle();
-        else if (t.id === "bt") { if (bt) bt.enabled = !bt.enabled; }
+        if (t.id === "wifi") { if (Wifi.enabled && listOpen === "wifi") listOpen = ""; Wifi.toggle(); }
+        else if (t.id === "bt") { if (bt) { if (bt.enabled && listOpen === "bt") listOpen = ""; bt.enabled = !bt.enabled; } }
         else if (t.tile) Quick.toggle(t.id);
     }
     // module: top block -- Network, Bluetooth, then every tile of zones.conn and zones.top, as equal tiles in two columns
@@ -223,9 +233,13 @@ Tile {
                     Rectangle { visible: tc.modelData.more === true; width: 26; height: 26; radius: 13
                         anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
                         color: tcx.containsMouse ? Qt.rgba(0.5, 0.5, 0.5, 0.28) : "transparent"
-                        Icon { anchors.centerIn: parent; name: "expand_more"; size: 20; color: QsStyle.ink(tc.modelData.on); rotation: w.listOpen === tc.modelData.id ? 180 : 0
+                        Icon { anchors.centerIn: parent; name: "expand_more"; size: 20; color: QsStyle.ink(tc.modelData.on); rotation: w.listOpen === tc.modelData.id && tc.modelData.on ? 180 : 0
                             Behavior on rotation { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } } }
-                        MouseArea { id: tcx; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: w.listOpen = w.listOpen === tc.modelData.id ? "" : tc.modelData.id } }
+                        MouseArea { id: tcx; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (!tc.modelData.on) { w.tileAct(tc.modelData); w.listOpen = tc.modelData.id; }
+                                else w.listOpen = w.listOpen === tc.modelData.id ? "" : tc.modelData.id;
+                            } } }
                 }
             }
             Card {
@@ -282,7 +296,7 @@ Tile {
             Column { x: 12; y: 10; width: parent.width - 24; spacing: 6
                 Text { text: "Display"; color: QsStyle.text; font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MacSlider { width: parent.width; icon: "brightness_medium"; value: w.brightness
-                    onMoved: v => { w.brightness = v; w.run(["brightnessctl", "-c", "backlight", "set", Math.max(1, Math.round(v * 100)) + "%"]); } } }
+                    onMoved: v => w.setBrightness(v) } }
         }
     }
     // module: Battery (only with a laptop battery)
