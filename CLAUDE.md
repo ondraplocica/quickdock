@@ -42,6 +42,8 @@ Cut taglines, helper text and secondary labels. If a screen needs them to make s
 
 - Open the settings window standalone from this checkout: `scripts/open-builder.sh [page|widget-id]` (runs
   `builders.qml`). Watch stderr for QML errors.
+- Suites on the test VM: `tests/vm/vm.sh sync`, then `tests/vm/<suite>.sh`, with `QUICKDOCK_VM=<user@host>` set. While you
+  work on one thing, wait for a condition (`W <tenths> <cmd>` in the suites) instead of a fixed `sleep`.
 - For a scratch run that must not touch your real config, copy the repo elsewhere and set `HOME` / `XDG_CONFIG_HOME`
   to a temp dir.
 - QML trap: `//` comments out the rest of the line. Never put a comment in the middle of a line that has more

@@ -1,11 +1,11 @@
 #!/bin/bash
-# Bar screenshot on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# Bar screenshot on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/bar-shots.sh STYLE POSITION OUT.png
 # Writes the VM's ~/quickdock/config/dock.json (config/dock.default.json with glass on and that style and position),
 # starts the dock, waits, saves a shot of the strip along the bar's screen edge to OUT.png and stops the dock.
 #   tests/vm/bar-shots.sh stop      stops a dock left running with KEEP=1
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default vm.sh here
 #   EXTRA='<json>'  merged into dock.json last, e.g. '{"glass": false, "scale": 0.8}'
 #   DOCK_ENV='K=V'  environment for the dock, e.g. QUICKDOCK_GLASS_NEUTRAL=1
 #   WAIT=6          seconds between start and shot
@@ -13,7 +13,7 @@
 #   KEEP=1          leave the dock running
 # The dock's log is ~/dock.log on the VM; the script prints its error lines (none means "log clean").
 set -euo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 
 stop_dock() {
     "$VM" run 'quickshell ipc -p ~/quickdock call dock closeAll >/dev/null 2>&1; sleep 1.5;

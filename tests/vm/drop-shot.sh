@@ -1,17 +1,17 @@
 #!/bin/bash
-# Dropdown screenshot on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# Dropdown screenshot on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/drop-shot.sh WIDGET[,WIDGET...] OUT.png
 # Writes the VM's ~/quickdock/config/dock.json (config/dock.default.json with glass on), starts the dock, waits,
 # toggles each listed widget's dropdown in turn (GAP seconds apart), waits AFTER seconds, saves a shot of the lower
 # part of the screen (upper part for a top bar) to OUT.png and stops the dock.
 #   tests/vm/drop-shot.sh stop      stops a dock (and wallpaper) left running with KEEP=1
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default vm.sh here
 #   EXTRA='<json>'  merged into dock.json last, e.g. '{"glass": false, "dropdownScale": 0.8}'
 #   DOCK_ENV='K=V'  environment for the dock, e.g. QUICKDOCK_GLASS_NEUTRAL=1
 #   SNAP_WAIT=3000  ms the dock waits for a dropdown's snapshot before the plain fill (QUICKDOCK_GLASS_SNAPSHOT_WAIT;
 #                   the dock's own 150 ms is too short for the VM's software rendering)
-#   WALL=<path>     an image (path on the VM) on the wallpaper layer (tests/vm/wall-layer, from `vm sync`), also
+#   WALL=<path>     an image (path on the VM) on the wallpaper layer (tests/vm/wall-layer, from `vm.sh sync`), also
 #                   used as the dock's wallpaper
 #   WAIT=6          seconds between start and the first toggle
 #   GAP=0.3         seconds between toggles
@@ -21,7 +21,7 @@
 #   REUSE=1         use the dock that is running (KEEP=1 before): no config change, no restart
 # The dock's log is ~/dock.log on the VM; the script prints its error lines (none means "log clean").
 set -euo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 
 # kills the quickshell processes whose command line ends in "-p <dir>"
 kill_shell() {

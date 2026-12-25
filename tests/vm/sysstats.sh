@@ -1,5 +1,5 @@
 #!/bin/bash
-# System Stats dropdown and memory warnings on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# System Stats dropdown and memory warnings on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/sysstats.sh
 # Stops the dock from ~/quickdock on the VM (closeAll first, then that one quickshell by PID), gives the VM's
 # config/dock.json a bar with only the sysstats tile at scale 1.2 and no widgetConfig.sysstats (a copy under a new name,
@@ -16,10 +16,10 @@
 # tesseract; the tile's RAM figure is found by its "RAM" label, and its colour checked against Theme.warn / Theme.bad.
 # Needs on the VM: ydotool (ydotoold running, sudo -n for it); on the desktop: python3 with Pillow, tesseract.
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default vm.sh here
 #   OUT=<dir>       also save crops of the open dropdown there (sysstats.png and sysstats-<case>.png)
 set -uo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 failed=0
 tmp=$(mktemp -d)
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Live-glass stress test on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# Live-glass stress test on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/stress.sh
 # Writes the VM's ~/quickdock/config/dock.json (config/dock.default.json with glass and live glass on, reserveSpace
 # off so windows sit under the bar), starts the dock, opens a dropdown, then runs ROUNDS rounds of MODE with COUNT foot
@@ -8,7 +8,7 @@
 # Needs foot on the VM (`sudo dnf install -y foot`; check that the transaction leaves Hyprland and Quickshell alone).
 #   tests/vm/stress.sh stop      stops a dock left running with KEEP=1, and any stress windows
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default vm.sh here
 #   MODE=open       open: open the windows as fast as it can, close them all (killed and closewindow in turn)
 #                   move: the windows wait on workspace 2 and are moved onto workspace 1 and back (movetoworkspace)
 #                   float: open, toggle floating on every window and fullscreen on the active one, then close
@@ -25,7 +25,7 @@
 #   WAIT=8          seconds between the dock's start and the dropdown
 #   KEEP=1          leave the dock running
 set -euo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 MODE=${MODE:-open} ROUNDS=${ROUNDS:-3} COUNT=${COUNT:-20} HOLD=${HOLD:-2} WIDGET=${WIDGET:-clock}
 
 dock_pid() {
