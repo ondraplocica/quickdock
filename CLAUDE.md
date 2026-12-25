@@ -40,6 +40,8 @@ Cut taglines, helper text and secondary labels. If a screen needs them to make s
 
 ## Testing
 
+- Run the Python and JavaScript tests with `tests/run.py` (about 6 s; one after another they take 46 s). While you work on one
+  part, pass words from the test ids: `tests/run.py History notes`.
 - Open the settings window standalone from this checkout: `scripts/open-builder.sh [page|widget-id]` (runs
   `builders.qml`). Watch stderr for QML errors.
 - For a scratch run that must not touch your real config, copy the repo elsewhere and set `HOME` / `XDG_CONFIG_HOME`
