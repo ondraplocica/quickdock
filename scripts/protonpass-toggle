@@ -28,6 +28,16 @@ GRACE="${XDG_RUNTIME_DIR:-/tmp}/protonpass-dropdown-shown"
 clients=$(hyprctl clients -j)
 win=$(jq -c --arg c "$CLASS" 'map(select(.class == $c)) | first' <<<"$clients")
 
+# Focus a window WITHOUT letting Hyprland warp the pointer into it (focuswindow centres the cursor on the window,
+# which steals it from wherever the user is working). Save the position, focus, put it back.
+focus_keep_cursor() {
+    local cp cx cy
+    cp=$(hyprctl cursorpos 2>/dev/null)          # "x, y"
+    hyprctl dispatch focuswindow "$1" >/dev/null
+    cx=${cp%%,*}; cy=${cp##*, }
+    [[ "$cx" =~ ^-?[0-9]+$ && "$cy" =~ ^-?[0-9]+$ ]] && hyprctl dispatch movecursor "$cx" "$cy" >/dev/null
+}
+
 hide() { hyprctl dispatch movetoworkspacesilent "$HIDDEN,address:$1" >/dev/null; }
 
 # --focus-changed ADDR (Hyprland activewindowv2 data, no 0x): hide when focus moves to another window;
@@ -55,7 +65,7 @@ if [ "$win" = "null" ]; then
         [ -n "$addr" ] && break
     done
     sleep 0.3   # Electron maps before it accepts focus
-    [ -n "$addr" ] && hyprctl dispatch focuswindow "address:$addr" >/dev/null
+    [ -n "$addr" ] && focus_keep_cursor "address:$addr"
     exit 0
 fi
 
@@ -68,4 +78,4 @@ fi
 date +%s%N > "$GRACE"
 ws=$(hyprctl monitors -j | jq -r --arg m "$MONITOR" '.[] | select(.name == $m) | .activeWorkspace.id')
 hyprctl dispatch movetoworkspacesilent "$ws,address:$addr" >/dev/null
-hyprctl dispatch focuswindow "address:$addr" >/dev/null
+focus_keep_cursor "address:$addr"
