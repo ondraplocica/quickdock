@@ -24,6 +24,22 @@ ShellRoot {
     }
     Component.onCompleted: bufs = [make("T"), make("T")]
 
+    // tour(): opens the notes M01 ... in turn, each one as soon as the one before is ready
+    property int touring: 0   // opens still to come
+    property int tourNotes: 1
+    property int tourStep: 0
+    property var tourBuf: null
+    function tourNext() {
+        if (!touring) { tourBuf = null; return; }
+        touring--;
+        tourBuf.title = "M" + String(tourStep++ % tourNotes + 1).padStart(2, "0");
+    }
+    Connections {
+        target: root.tourBuf
+        // not from inside the buffer's own change
+        function onReadyChanged() { if (root.tourBuf.ready) Qt.callLater(root.tourNext); }
+    }
+
     IpcHandler {
         target: "nb"
         function edit(i: int, t: string): void { root.bufs[i].edit(t); }
@@ -49,6 +65,12 @@ ShellRoot {
         function recheck(i: int): void { root.bufs[i].recheck(); }
         // a new buffer i (after drop) on another note
         function make(i: int, title: string): void { root.bufs[i] = root.make(title); }
+        // opens M01 to M<notes> in turn on buffer i (on M01 already), <rounds> times over; touring() is how many are left
+        function tour(i: int, notes: int, rounds: int): void {
+            root.tourNotes = notes; root.tourStep = 1; root.touring = notes * rounds - 1; root.tourBuf = root.bufs[i];
+            root.tourNext();
+        }
+        function touring(): int { return root.touring; }
         function title(i: int): string { return root.bufs[i].title; }
         function text(i: int): string { return root.bufs[i].text; }
         function dirty(i: int): bool { return root.bufs[i].dirty; }
