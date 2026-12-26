@@ -10,8 +10,8 @@ Tile {
     function toggle() { pop.open = !pop.open; }
     function run(args) { Quick.run(["dms", "ipc", "call", "notifications"].concat(args)); Quick.later(); }
     onClicked: Quick.toggle("dnd")
-    Component.onCompleted: Quick.watch(true)        // always on screen: keep its state fresh
-    Component.onDestruction: Quick.watch(false)
+    Component.onCompleted: Quick.watchDnd(true)
+    Component.onDestruction: Quick.watchDnd(false)
 
     TapHandler { acceptedButtons: Qt.RightButton; onTapped: pop.open = !pop.open }
 

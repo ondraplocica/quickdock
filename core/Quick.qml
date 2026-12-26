@@ -164,6 +164,10 @@ Singleton {
     readonly property int pollInterval: viewers > 0 ? 8000 : 60000
     function watch(on) { viewers = Math.max(0, viewers + (on ? 1 : -1)); if (on) poll(); }
     Timer { interval: q.pollInterval; running: true; repeat: true; triggeredOnStart: true; onTriggered: q.poll() }
+    // The dnd tile is always on screen but shows one state, so it doesn't speed up the poll of all the others
+    property int dndViewers: 0
+    function watchDnd(on) { dndViewers = Math.max(0, dndViewers + (on ? 1 : -1)); }
+    Timer { interval: 8000; running: q.dndViewers > 0 && q.viewers === 0; repeat: true; triggeredOnStart: true; onTriggered: pDnd.running = true }
     Timer { id: repoll; interval: 1200; onTriggered: q.poll() }
     function later() { repoll.restart(); }
 
