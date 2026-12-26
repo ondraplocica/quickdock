@@ -1,5 +1,5 @@
 #!/bin/bash
-# NoteEditor check on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# NoteEditor check on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/notes-editor.sh
 # Restarts the dock from ~/quickdock on the VM (closeAll first, then kills that one quickshell by PID), opens the
 # notes dropdown on Test in the notes folder (widgetConfig.notes.folder of the VM's dock.json, else
@@ -16,9 +16,9 @@
 # ~/.local/bin on the VM and removes again (skipped if an xdg-open is already there).
 # Needs on the VM: wtype, wl-clipboard, ydotool (ydotoold running); on the desktop: python3 with Pillow.
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default vm.sh here
 set -uo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 failed=0
 tmp=$(mktemp -d)
 stub=0

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Notes dropdown check on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# Notes dropdown check on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/notes-dropdown.sh
 # Stops the dock from ~/quickdock on the VM (closeAll first, then that one quickshell by PID), gives the VM's
 # config/dock.json a bar with only the notes tile and no widgetConfig.notes (a copy under a new name,
@@ -22,11 +22,11 @@
 # it again, add pages "Send me <n>" to it, and change nothing else there. The key stays in the VM and out of argv.
 # Needs on the VM: wtype, ydotool (ydotoold running), curl, wl-paste; on the desktop: python3 with Pillow, tesseract.
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default vm.sh here
 #   OUT=<dir>       also save crops of the open dropdown and the window there (notes-dropdown.png,
 #                   notes-dropdown-search.png, notes-anytype.png, notes-anytype-settings.png, notes-window.png)
 set -uo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 failed=0
 tmp=$(mktemp -d)
 

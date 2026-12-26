@@ -1,5 +1,5 @@
 #!/bin/bash
-# NoteBuffer check on the test VM (never on your desktop). Run it on the desktop after `vm sync`.
+# NoteBuffer check on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`.
 #   tests/vm/notes-buffer.sh
 # Starts tests/vm/notes-buffer on the VM (buffers 0 and 1 on T.md in a new, empty notes folder), drives it over ipc and
 # from the shell, and prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the scene's log
@@ -8,9 +8,9 @@
 # the flag file $SLOW exists, and 3 s before handing over its output while $SLOW.after exists. Cases that make the
 # pending folder read-only leave FileView warnings in the log; the log check allows those.
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` inside the VM's Hyprland session); default vm.sh here
 set -uo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 SCENE=quickdock/tests/vm/notes-buffer
 LOG=notes-buffer.log
 failed=0

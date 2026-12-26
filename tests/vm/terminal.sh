@@ -1,5 +1,5 @@
 #!/bin/bash
-# Terminal widget, checked on the test VM (never on your desktop). Run it on the desktop after `vm sync`:
+# Terminal widget, checked on the test VM (never on your desktop). Run it on the desktop after `tests/vm/vm.sh sync`:
 #   tests/vm/terminal.sh
 # Stops the dock from ~/quickdock on the VM (closeAll first, then that one quickshell by PID), gives the VM's
 # config/dock.json a bar with only the terminal tile, dropdownScale 1.2 and widgetConfig.terminal {"terminal": "foot"}
@@ -10,10 +10,10 @@
 # Prints "PASS <case>" or "FAIL <case>: <detail>" for each case, then checks the dock's log. Exits 1 if anything failed.
 # Needs on the VM: foot, wtype, ydotool (ydotoold running); on the desktop: python3 with Pillow, tesseract.
 # Environment:
-#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default `vm` on PATH
+#   VM=<helper>     the test-VM helper (`run '<cmd>'` and `shot <png>`); default vm.sh here
 #   OUT=<dir>       also save crops of the dropdown there (terminal-<case>.png)
 set -uo pipefail
-VM=${VM:-vm}
+VM=${VM:-$(dirname "$0")/vm.sh}
 failed=0
 tmp=$(mktemp -d)
 
