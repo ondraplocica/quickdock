@@ -70,7 +70,7 @@ scripts/open-builder.sh [page]                           # standalone window, wo
 |---|---|
 | General | monitor, position, width, layout, style, corners, scales, opacities, margins |
 | Bar | drag widgets between the left / centre / right zones (a draft: Apply updates the bar) |
-| Quick settings | modules and tiles of the quick-settings panel, your own shortcut tiles (draft + Apply) |
+| Quick settings | modules and tiles of the quick-settings panel, any widget that is not on the bar, your own shortcut tiles (draft + Apply) |
 | Theme | Material You (live from DankMaterialShell), presets (Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Terminal, …), your own themes with a colour editor, import / export as JSON, accent override |
 | Extensions | every widget, built-in or yours: its settings, add / remove from the bar, extra copies (`folder:work`), *Customise* (an editable copy in `~/.config/quickdock/widgets`), *New extension*, open its files |
 | Accounts | Google (OAuth client + sign-in), Home Assistant (URL + token, test), GitHub (`gh` login status), and **your own credentials** for your own widgets |
@@ -148,6 +148,7 @@ button appears when the dock runs as that service, and it closes the dropdowns f
 | `quickconvert` | Currency and unit converter | |
 | `quicksettings` | Control-Center style panel: Network, Wi-Fi and Bluetooth (with lists to connect from), toggles, shortcuts, Battery and power mode, Display / Sound / Microphone sliders, media player, settings page | |
 | `qtile` | A single quick toggle on the dock: `qtile:night`, `qtile:dark`, `qtile:vpn`, `qtile:awake` | `hyprsunset` for night |
+| `usage` | Claude, Codex and Antigravity limits in one tile (a ring each) with a tab for each in the dropdown; Settings chooses which ones to show and how the tile looks | same as `claude`, `codex` and `antigravity` below; `widgetConfig.usage` = `{claude, codex, antigravity, tile}` |
 | `claude` | Claude usage: 5-hour / 7-day limit ring, cost and token bars | Claude Code logged in (`~/.claude/.credentials.json`); uses `get-claude-usage` from the claudeCodeUsage plugin (MIT, see NOTICE.md) |
 | `antigravity` | Antigravity 5-hour and weekly quota per model group | an Antigravity / `agy` process running (reads its local server; shows the last reading otherwise) |
 | `home` | Home Assistant: temperatures as pills, pinned entities as tiles in sections you name; the pencil arranges them | `~/.config/quickdock/ha.json` = `{"url": "...", "token": "..."}`, layout in `widgetConfig.home` |

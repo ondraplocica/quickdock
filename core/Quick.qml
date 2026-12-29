@@ -7,6 +7,7 @@ import Quickshell.Hyprland
 // The "quick tiles": things that can sit on the dock OR in the quick settings panel.
 // Placement rule (single source of truth): a tile is on the dock iff its widget id is in Dock.cfg.widgets,
 // otherwise it appears in the quick panel. Moving = adding/removing that widget id.
+// Every other widget can be put in the panel too, as the tile "w:<widget id>" (see "widget tiles" below).
 // This singleton also owns the shared state (Focus, Night, Dark, VPN, Keep Awake, HQ VPN) and the actions, so the
 // panel tiles and the dock tiles ("qtile:<id>" and the dedicated widgets) always agree.
 Singleton {
@@ -39,16 +40,17 @@ Singleton {
     }
     function customTile(id) { for (const t of custom) if (t.id === id) return t; return null; }
     function isCustom(id) { return customTile(id) !== null; }
-    // label / icon / dock-widget for any tile id (catalog or custom); null for unknown ids
+    // label / icon / dock-widget for any tile id (catalog, widget or custom); null for unknown ids
     function meta(id) {
         if (catalog[id]) return catalog[id];
+        if (isWidget(id)) return widgetMeta(id);
         const t = customTile(id);
         return t ? { label: String(t.label || "Shortcut"), icon: String(t.icon || "bolt"), widget: "" } : null;
     }
     function known(id) { return meta(id) !== null; }
 
     function itemForWidget(widgetId) { for (const k of ids) if (catalog[k].widget === widgetId) return k; return ""; }
-    function onDock(id) { return !!catalog[id] && (Dock.cfg.widgets || []).indexOf(catalog[id].widget) >= 0; }
+    function onDock(id) { const m = meta(id); return !!m && !!m.widget && (Dock.cfg.widgets || []).indexOf(m.widget) >= 0; }
     function panelHas(id) { return !onDock(id); }
     function label(id) { const m = meta(id); return m ? m.label : id; }
     function widgetLabel(widgetId) { const it = itemForWidget(widgetId); return it ? catalog[it].label + " (quick tile)" : widgetId; }
@@ -62,6 +64,55 @@ Singleton {
         w.splice(i, 0, catalog[id].widget);
         Dock.save({ widgets: w });
     }
+
+    // ---------------- widget tiles ----------------
+    // "w:<widget id>": a widget that is not on the bar, opened from the panel. Never placed by itself: the panel only
+    // shows the ones put in a zone, and only those are loaded (core/PanelWidgets.qml).
+    property var manifests: null         // widget id -> manifest; null until the list is read
+    readonly property var noTile: ["quicksettings", "qtile", "example"]
+    readonly property var widgetIds: {
+        const taken = {};                // widgets that already have a tile of their own
+        ids.forEach(k => taken[catalog[k].widget] = true);
+        return Object.keys(manifests || {}).filter(w => !taken[w] && noTile.indexOf(w) < 0 && (w !== "battery" || Battery.present))
+            .sort((a, b) => widgetMeta("w:" + a).label.localeCompare(widgetMeta("w:" + b).label)).map(w => "w:" + w);
+    }
+    function isWidget(id) { return /^w:[A-Za-z0-9_-]+$/.test(id); }
+    function widgetMeta(id) {
+        const w = id.slice(2), m = (manifests || {})[w];
+        if (manifests && !m) return null;                // the widget is gone; before the list is read, trust the config
+        return { label: String((m && m.name) || w), icon: String((m && m.icon) || "widgets"), widget: w };
+    }
+    function loadWidgets() { pWidgets.running = true; }
+    Process {
+        id: pWidgets
+        running: true
+        command: ["python3", "-I", Dock.repoDir + "/scripts/extensions.py", "list"]
+        stdout: StdioCollector { onStreamFinished: {
+            try {
+                const o = {};
+                JSON.parse(text).forEach(m => { o[m.id] = m; });
+                q.manifests = o;
+            } catch (e) { console.warn("quick tiles: widget list", e); }
+        } }
+    }
+    // widget id -> its slot in PanelWidgets, so a tile or `ipc call dock toggle <id>` can reach the widget
+    property var hosted: ({})
+    function host(widgetId, slot) { hosted = Object.assign({}, hosted, { [widgetId]: slot }); }
+    function unhost(widgetId, slot) {
+        if (hosted[widgetId] !== slot) return;
+        const h = Object.assign({}, hosted);
+        delete h[widgetId];
+        hosted = h;
+    }
+    function hostedItem(widgetId) { return hosted[widgetId] ? hosted[widgetId].item : null; }
+    // The panel closes first: two dropdowns cannot both hold the focus grab. `opening` also takes the widget out of its
+    // card at once, back to the bar window its dropdown hangs from; it is cleared when the panel opens again.
+    property string opening: ""
+    function openWidget(widgetId) { Dock.closeAll(); opening = widgetId; openTimer.restart(); }
+    Timer { id: openTimer; interval: 80; onTriggered: {
+        const it = q.hostedItem(q.opening);
+        if (it && it.press) it.press(); else if (it && it.toggle) it.toggle();
+    } }
 
     // ---------------- user tiles ----------------
     // Tiles that belong to YOUR setup live in ~/.config/quickdock/quick-tiles.json ($XDG_CONFIG_HOME honoured), not in the
@@ -200,6 +251,7 @@ Singleton {
             run(["sh", "-c", "sleep 0.7; " + placer + " \"me\\.proton\\.Pass\" 881 760"]); break;
         case "notifications": run(["dms", "ipc", "call", "notifications", "toggle"]); break;
         default: {
+            if (isWidget(id)) { openWidget(id.slice(2)); break; }
             const u = userTile(id);
             if (u) {   // tile from quick-tiles.json
                 const ref = tileRefs[id];

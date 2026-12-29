@@ -1,0 +1,13 @@
+{
+  "id": "usage",
+  "name": "AI Usage",
+  "description": "Claude, Codex and Antigravity limits in one tile; choose which ones to show. Uses the helper scripts of the claude, codex and antigravity widgets",
+  "version": "0.1.0",
+  "icon": "data_usage",
+  "options": [
+    {"key": "claude", "type": "bool", "label": "Claude", "default": true},
+    {"key": "codex", "type": "bool", "label": "Codex", "default": true},
+    {"key": "antigravity", "type": "bool", "label": "Antigravity", "default": true},
+    {"key": "tile", "type": "choice", "label": "On the dock", "default": "rings", "choices": [{"v": "rings", "l": "Rings"}, {"v": "percent", "l": "Rings and %"}, {"v": "highest", "l": "Highest"}]}
+  ]
+}

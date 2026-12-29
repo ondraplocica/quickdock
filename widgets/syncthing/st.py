@@ -30,17 +30,17 @@ def main():
     def get(path):
         req = urllib.request.Request(base + path, headers={"X-API-Key": key})
         with urllib.request.urlopen(req, timeout=4) as f:
-            return json.load(f)
+            return json.load(f), f.headers
 
     try:
-        cfg = get("/rest/config")
-        me = get("/rest/system/status").get("myID", "")
-        conns = get("/rest/system/connections").get("connections", {})
-        stats = get("/rest/stats/device")
+        cfg, headers = get("/rest/config")
+        me = headers.get("X-Syncthing-Id", "")     # not /rest/system/status: it can hang for good behind a stuck UPnP call
+        conns = get("/rest/system/connections")[0].get("connections", {})
+        stats = get("/rest/stats/device")[0]
         folders = []
         for f in cfg.get("folders", []):
             try:
-                s = get("/rest/db/status?folder=" + f["id"])
+                s = get("/rest/db/status?folder=" + f["id"])[0]
             except Exception:
                 s = {}
             gb, need = s.get("globalBytes", 0) or 0, s.get("needBytes", 0) or 0

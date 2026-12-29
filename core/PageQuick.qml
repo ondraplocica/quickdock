@@ -22,11 +22,15 @@ Item {
     function revert() { draft = QsLayout.parse(); dirty = false; status = ""; notice = ""; editId = ""; clearForm(); }
     function resetDefaults() { const d = QsLayout.defaultDraft(); d.custom = draft.custom; setDraft(d); }
     Component.onCompleted: revert()
-    onVisibleChanged: if (visible && !dirty) revert()
+    // the standalone window opens before the config and the tile lists are read: follow them (never over your edits)
+    function sync() { if (!dirty) draft = QsLayout.parse(); }
+    Connections { target: Dock; function onCfgChanged() { win.sync(); } }
+    Connections { target: Quick; function onCatalogChanged() { win.sync(); } function onManifestsChanged() { win.sync(); } }
+    onVisibleChanged: if (visible) { Quick.loadWidgets(); if (!dirty) revert(); }
 
     readonly property var placedMap: { const m = {}; QsLayout.zoneKeys.forEach(k => draft.zones[k].forEach(id => m[id] = true)); return m; }
-    // tiles you can still drop into the panel: catalog tiles not placed / not on the bar, plus unplaced custom tiles
-    readonly property var shelfTiles: Quick.ids.filter(id => !placedMap[id] && !draft.docked[id]).concat(draft.custom.map(t => t.id).filter(id => !placedMap[id]))
+    // tiles you can still drop into the panel: catalog tiles and widgets not placed / not on the bar, plus unplaced custom tiles
+    readonly property var shelfTiles: Quick.ids.concat(Quick.widgetIds).filter(id => !placedMap[id] && !draft.docked[id] && !Quick.onDock(id)).concat(draft.custom.map(t => t.id).filter(id => !placedMap[id]))
     readonly property var dockedTiles: Object.keys(draft.docked)
 
     function placeTile(id, zone, idx) {
@@ -74,7 +78,7 @@ Item {
     }
     // the draft's custom tiles must be visible to Quick.meta before Apply, so the builder looks them up itself
     function metaOf(id) {
-        const c = Quick.catalog[id];
+        const c = Quick.catalog[id] || (Quick.isWidget(id) ? Quick.widgetMeta(id) : null);
         if (c) return c;
         const t = draft.custom.find(x => x.id === id);
         return t ? { label: t.label || "Shortcut", icon: t.icon || "bolt" } : { label: id, icon: "help" };
@@ -123,6 +127,7 @@ Item {
             Text { id: bt; anchors.centerIn: parent; text: chip.badge; color: Theme.onAccent; font.family: Theme.font; font.pixelSize: 8; font.weight: Font.Bold } }
         MouseArea {
             id: ma; anchors.fill: parent; hoverEnabled: true; enabled: !chip.locked
+            preventStealing: true        // a drag moves the chip, never the scrolling column
             cursorShape: win.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
             property real sx: 0; property real sy: 0; property bool moved: false
             onPressed: m => { sx = m.x; sy = m.y; moved = false; }
@@ -303,55 +308,61 @@ Item {
         }
 
         // ---------------- right: shelf, tiles on the bar, your shortcuts ----------------
-        Column {
-            x: root.rx; y: 108; width: parent.width - root.rx - 28; spacing: 12
+        Flickable {
+            id: side
+            x: root.rx; y: 108; width: parent.width - root.rx - 28; height: parent.height - 108 - 24
+            contentHeight: sideCol.implicitHeight + 8; clip: true; boundsBehavior: Flickable.StopAtBounds
+            Column {
+                id: sideCol
+                width: side.width; spacing: 12
 
-            DropArea {
-                id: shelf
-                width: parent.width; height: Math.max(110, shelfFlow.implicitHeight + 46)
-                keys: ["tile"]
-                onDropped: drop => { drop.accept(); if (win.dragId) win.removeTile(win.dragId); }
-                Rectangle { anchors.fill: parent; radius: 18; color: shelf.containsDrag ? Qt.rgba(0.94, 0.33, 0.31, 0.14) : Theme.card
-                    border.width: 1; border.color: shelf.containsDrag ? Theme.bad : Theme.hairline
-                    Behavior on color { ColorAnimation { duration: 120 } } }
-                Text { x: 16; y: 10; text: shelf.containsDrag ? "REMOVE" : "SHELF"
-                    color: shelf.containsDrag ? Theme.bad : Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
-                Flow { id: shelfFlow; x: 12; y: 34; width: parent.width - 24; spacing: 8
-                    Repeater { model: win.shelfTiles; delegate: Chip { required property string modelData; wid: modelData; onShelf: true } } }
-            }
+                DropArea {
+                    id: shelf
+                    width: parent.width; height: Math.max(110, shelfFlow.implicitHeight + 46)
+                    keys: ["tile"]
+                    onDropped: drop => { drop.accept(); if (win.dragId) win.removeTile(win.dragId); }
+                    Rectangle { anchors.fill: parent; radius: 18; color: shelf.containsDrag ? Qt.rgba(0.94, 0.33, 0.31, 0.14) : Theme.card
+                        border.width: 1; border.color: shelf.containsDrag ? Theme.bad : Theme.hairline
+                        Behavior on color { ColorAnimation { duration: 120 } } }
+                    Text { x: 16; y: 10; text: shelf.containsDrag ? "REMOVE" : "SHELF"
+                        color: shelf.containsDrag ? Theme.bad : Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
+                    Flow { id: shelfFlow; x: 12; y: 34; width: parent.width - 24; spacing: 8
+                        Repeater { model: win.shelfTiles; delegate: Chip { required property string modelData; wid: modelData; onShelf: true } } }
+                }
 
-            // quick tiles that live on the bar (moved there in the Bar page); shown only when there are any
-            Rectangle {
-                visible: win.dockedTiles.length > 0
-                width: parent.width; height: dockedFlow.implicitHeight + 46; radius: 18; color: Theme.card; border.width: 1; border.color: Theme.hairline
-                Text { x: 16; y: 10; text: "ON THE BAR"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
-                Flow { id: dockedFlow; x: 12; y: 34; width: parent.width - 24; spacing: 6
-                    Repeater { model: win.dockedTiles; delegate: Chip { required property string modelData; wid: modelData; locked: true } } }
-            }
+                // quick tiles that live on the bar (moved there in the Bar page); shown only when there are any
+                Rectangle {
+                    visible: win.dockedTiles.length > 0
+                    width: parent.width; height: dockedFlow.implicitHeight + 46; radius: 18; color: Theme.card; border.width: 1; border.color: Theme.hairline
+                    Text { x: 16; y: 10; text: "ON THE BAR"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
+                    Flow { id: dockedFlow; x: 12; y: 34; width: parent.width - 24; spacing: 6
+                        Repeater { model: win.dockedTiles; delegate: Chip { required property string modelData; wid: modelData; locked: true } } }
+                }
 
-            // new / edit shortcut (runs `sh -c <command>` when its tile is clicked)
-            Rectangle {
-                width: parent.width; height: form.implicitHeight + 46; radius: 18; color: Theme.card; border.width: 1; border.color: Theme.hairline
-                Text { x: 16; y: 10; text: win.editId ? "EDIT SHORTCUT" : "NEW SHORTCUT"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
-                Column { id: form; x: 16; y: 34; width: parent.width - 32; spacing: 8
-                    Field { id: fLabel; width: parent.width; hint: "Name"; maxLen: 24 }
-                    Row { width: parent.width; spacing: 8
-                        Field { id: fIcon; width: parent.width - 2 * 46; hint: "Icon"; maxLen: 60; mono: true }
-                        Rectangle { width: 38; height: 34; radius: 10; color: Theme.control
-                            Icon { anchors.centerIn: parent; name: win.validIcon(fIcon.text.trim().toLowerCase()) ? fIcon.text.trim().toLowerCase() : "bolt"; size: 20 } }
-                        IconButton { width: 34; height: 34; radius: 17; icon: "search"     // browse Material Symbols names
-                            onClicked: Dock.launch(["xdg-open", "https://fonts.google.com/icons"]) } }
-                    Field { id: fCmd; width: parent.width; hint: "Command"; maxLen: 300; mono: true }
-                    Row { spacing: 8
-                        PillButton { text: win.editId ? "Update" : "Add"; icon: win.editId ? "check" : "add"; primary: true; onClicked: win.saveCustom() }
-                        PillButton { visible: win.editId !== ""; text: "Delete"; danger: true; onClicked: win.deleteCustom() }
-                        PillButton { visible: win.editId !== "" || fLabel.text !== "" || fCmd.text !== ""; text: "Clear"; onClicked: { win.editId = ""; win.clearForm(); } }
+                // new / edit shortcut (runs `sh -c <command>` when its tile is clicked)
+                Rectangle {
+                    width: parent.width; height: form.implicitHeight + 46; radius: 18; color: Theme.card; border.width: 1; border.color: Theme.hairline
+                    Text { x: 16; y: 10; text: win.editId ? "EDIT SHORTCUT" : "NEW SHORTCUT"; color: Theme.textDim; font.family: Theme.font; font.pixelSize: 10; font.letterSpacing: 1.2 }
+                    Column { id: form; x: 16; y: 34; width: parent.width - 32; spacing: 8
+                        Field { id: fLabel; width: parent.width; hint: "Name"; maxLen: 24 }
+                        Row { width: parent.width; spacing: 8
+                            Field { id: fIcon; width: parent.width - 2 * 46; hint: "Icon"; maxLen: 60; mono: true }
+                            Rectangle { width: 38; height: 34; radius: 10; color: Theme.control
+                                Icon { anchors.centerIn: parent; name: win.validIcon(fIcon.text.trim().toLowerCase()) ? fIcon.text.trim().toLowerCase() : "bolt"; size: 20 } }
+                            IconButton { width: 34; height: 34; radius: 17; icon: "search"     // browse Material Symbols names
+                                onClicked: Dock.launch(["xdg-open", "https://fonts.google.com/icons"]) } }
+                        Field { id: fCmd; width: parent.width; hint: "Command"; maxLen: 300; mono: true }
+                        Row { spacing: 8
+                            PillButton { text: win.editId ? "Update" : "Add"; icon: win.editId ? "check" : "add"; primary: true; onClicked: win.saveCustom() }
+                            PillButton { visible: win.editId !== ""; text: "Delete"; danger: true; onClicked: win.deleteCustom() }
+                            PillButton { visible: win.editId !== "" || fLabel.text !== "" || fCmd.text !== ""; text: "Clear"; onClicked: { win.editId = ""; win.clearForm(); } }
+                        }
                     }
                 }
-            }
 
-            // your own shortcuts are kept: they go back to the shelf
-            PillButton { icon: "restart_alt"; text: "Reset layout"; onClicked: win.resetDefaults() }
+                // your own shortcuts are kept: they go back to the shelf
+                PillButton { icon: "restart_alt"; text: "Reset layout"; onClicked: win.resetDefaults() }
+            }
         }
 
         // the dragged chip
