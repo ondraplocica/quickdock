@@ -33,7 +33,8 @@ Tile {
         return (h ? h + ":" + p(m) : p(m)) + ":" + p(c);
     }
     function toggle() { if (recording) stopRec(); else startRec(defaultMode); }
-    onClicked: { if (recording) stopRec(); else pop.open = !pop.open; }
+    function press() { if (recording) stopRec(); else pop.open = !pop.open; }
+    onClicked: press()
     function startRec(mode) {
         if (act.running || !chosen) return;
         err = "";

@@ -30,4 +30,6 @@ Singleton {
     function has(id) { return ids.indexOf(id) >= 0; }
     // Loader source for widget <id>: your copy if there is one, else the built-in (relative to shell.qml)
     function source(id) { return has(id) ? "file://" + dir + "/" + id + "/Widget.qml" : "widgets/" + id + "/Widget.qml"; }
+    // the same as a full URL, for loaders outside shell.qml
+    function url(id) { return has(id) ? source(id) : Qt.resolvedUrl("../" + source(id)); }
 }

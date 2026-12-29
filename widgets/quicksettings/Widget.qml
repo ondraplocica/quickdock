@@ -33,7 +33,7 @@ Tile {
     function toggle() { if (!pop.open) pollNow(); pop.open = !pop.open; }
     // Fold the power row / device list only after the dropdown has faded out, so nothing jumps on reopen.
     Timer { id: resetPage; interval: 450; onTriggered: { w.powerOpen = false; w.devOpen = false; w.listOpen = ""; } }
-    Connections { target: pop; function onOpenChanged() { Quick.watch(pop.open); if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
+    Connections { target: pop; function onOpenChanged() { if (pop.open) Quick.opening = ""; Quick.watch(pop.open); if (pop.open) { resetPage.stop(); w.step = 0; revealTimer.restart(); } else resetPage.restart(); } }
     Component.onDestruction: if (pop.open) Quick.watch(false)
     onClicked: toggle()
     // `ipc call dock settings quicksettings` and the gear in the footer: the settings window
@@ -77,6 +77,7 @@ Tile {
     // widgetConfig.quicksettings (see core/QsLayout.qml); the defaults are the original fixed panel.
     // Edit them in the quick-settings builder (footer pencil, or `ipc call dock qsbuilder`).
     readonly property var lay: QsLayout.view()
+    PanelWidgets { panelOpen: pop.visible; ids: QsLayout.widgets(w.lay) }
     function modVisible(m) {
         switch (m) {
         case "shortcuts": return lay.shortcuts.length > 0;
@@ -147,6 +148,22 @@ Tile {
         color: card.lit ? QsStyle.cardOn : QsStyle.onGlass(QsWindow.window) ? QsStyle.cardGlass : QsStyle.card
         Behavior on color { ColorAnimation { duration: 140 } }
         Item { id: inner; anchors.fill: parent }
+    }
+    // a widget's own tile, live, over its name (or its icon while it has nothing to show)
+    component WidgetFace: Column {
+        id: wf
+        property string tid: ""
+        readonly property alias plain: lt.plain
+        readonly property alias lit: lt.lit
+        anchors.centerIn: parent
+        width: parent.width - 12; spacing: 3
+        Item {
+            width: parent.width; height: lt.implicitHeight
+            LiveTile { id: lt; anchors.centerIn: parent; widgetId: wf.tid.slice(2); maxWidth: wf.width }
+            Dot { visible: !lt.live; anchors.centerIn: parent; size: 36; icon: w.tileIcon(wf.tid) }
+        }
+        Text { textFormat: Text.PlainText; width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+            text: Quick.label(wf.tid); color: QsStyle.text; font.family: Theme.font; font.pixelSize: 10; font.weight: Font.Medium }
     }
     component Dot: Rectangle {
         id: dot
@@ -228,13 +245,16 @@ Tile {
                     height: 70
                     scale: tcm.pressed ? 0.97 : 1
                     Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-                    Dot { x: 12; anchors.verticalCenter: parent.verticalCenter; size: 40; icon: tc.modelData.icon; on: tc.modelData.on }
-                    Column { x: 62; anchors.verticalCenter: parent.verticalCenter; width: parent.width - (tc.modelData.more ? 92 : 70)
+                    readonly property bool widget: Quick.isWidget(modelData.id)
+                    border.width: tcf.item && tcf.item.lit ? 1 : 0; border.color: Theme.accent
+                    Loader { id: tcf; anchors.fill: parent; active: tc.widget; sourceComponent: Item { readonly property alias lit: tcw.lit; readonly property alias plain: tcw.plain; WidgetFace { id: tcw; tid: tc.modelData.id } } }
+                    Dot { visible: !tc.widget; x: 12; anchors.verticalCenter: parent.verticalCenter; size: 40; icon: tc.modelData.icon; on: tc.modelData.on }
+                    Column { visible: !tc.widget; x: 62; anchors.verticalCenter: parent.verticalCenter; width: parent.width - (tc.modelData.more ? 92 : 70)
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: tc.modelData.title; color: QsStyle.ink(tc.modelData.on)
                             font.family: Theme.font; font.pixelSize: 13; font.weight: Font.DemiBold }
                         Text { textFormat: Text.PlainText; width: parent.width; elide: Text.ElideRight; text: tc.modelData.sub; color: QsStyle.inkDim(tc.modelData.on)
                             font.family: Theme.font; font.pixelSize: 11 } }
-                    MouseArea { id: tcm; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: w.tileAct(tc.modelData) }
+                    MouseArea { id: tcm; anchors.fill: parent; enabled: !(tcf.item && tcf.item.plain); cursorShape: Qt.PointingHandCursor; onClicked: w.tileAct(tc.modelData) }
                     // Wi-Fi and Bluetooth: the tile switches it, the chevron lists the networks or devices
                     Rectangle { visible: tc.modelData.more === true; width: 26; height: 26; radius: 13
                         anchors { right: parent.right; rightMargin: 4; verticalCenter: parent.verticalCenter }
@@ -266,7 +286,10 @@ Tile {
         Flow {   // up to four cards per row; with fewer than four they share the row evenly
             id: sg
             property int rank: 0
-            readonly property int cols: Math.max(1, Math.min(4, w.lay.shortcuts.length))
+            readonly property var widths: QsLayout.cardWidths(w.lay.shortcuts.map(id => {
+                const s = Quick.isWidget(id) ? Quick.hosted[id.slice(2)] : null;
+                return s ? s.natural * 0.85 : 0;
+            }), width, spacing)
             opacity: w.step > rank ? 1 : 0
             transform: Translate { y: w.step > sg.rank ? 0 : 12; Behavior on y { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } } }
             Behavior on opacity { NumberAnimation { duration: 280 } }
@@ -276,15 +299,19 @@ Tile {
                 delegate: Card {
                     id: st1
                     required property string modelData
+                    required property int index
+                    readonly property bool widget: Quick.isWidget(modelData)
                     lit: Quick.isOn(modelData)
-                    width: (sg.width - (sg.cols - 1) * sg.spacing) / sg.cols; height: 76
+                    border.width: stf.item && stf.item.lit ? 1 : 0; border.color: Theme.accent
+                    width: sg.widths[index] || 0; height: 76
+                    Loader { id: stf; anchors.fill: parent; active: st1.widget; sourceComponent: Item { readonly property alias lit: stw.lit; readonly property alias plain: stw.plain; WidgetFace { id: stw; tid: st1.modelData } } }
                     scale: stm.pressed ? 0.94 : 1
                     Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-                    Column { anchors.centerIn: parent; spacing: 5; width: parent.width - 8
+                    Column { visible: !st1.widget; anchors.centerIn: parent; spacing: 5; width: parent.width - 8
                         Dot { anchors.horizontalCenter: parent.horizontalCenter; size: 36; icon: w.tileIcon(st1.modelData); on: Quick.isOn(st1.modelData) }
                         Text { textFormat: Text.PlainText; anchors.horizontalCenter: parent.horizontalCenter; width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
                             text: Quick.label(st1.modelData); color: QsStyle.ink(Quick.isOn(st1.modelData)); font.family: Theme.font; font.pixelSize: 10; font.weight: Font.Medium } }
-                    MouseArea { id: stm; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Quick.toggle(st1.modelData) }
+                    MouseArea { id: stm; anchors.fill: parent; enabled: !(stf.item && stf.item.plain); cursorShape: Qt.PointingHandCursor; onClicked: Quick.toggle(st1.modelData) }
                 }
             }
         }

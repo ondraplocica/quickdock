@@ -13,6 +13,7 @@ ShellRoot {
     settings.watchFiles: false
     readonly property var cfg: Dock.cfg            // live view of config/dock.json
     property var items: ({})                      // id -> loaded widget instance (for IPC)
+    function widget(id) { return items[id] || Quick.hostedItem(id); }      // on the bar, or behind a quick settings tile
     // Always run the StatusNotifier host/watcher, even when the `tray` widget isn't on the dock. Apps (and
     // scripts such as app toggles) look tray icons up through org.kde.StatusNotifierWatcher, which
     // otherwise has no owner when no other bar provides a tray.
@@ -133,7 +134,7 @@ ShellRoot {
     IpcHandler {
         target: "dock"
         function toggle(id: string): void {
-            const it = root.items[id];
+            const it = root.widget(id);
             if (it && it.toggle) it.toggle();
         }
         // open the settings window: ... ipc call dock config [general|bar|quick|theme|extensions|accounts|<widget id>]
@@ -149,12 +150,12 @@ ShellRoot {
         function closeAll(): void { Dock.closeAll(); }
         // run a widget's own test/quick action: ... ipc call dock action quicksettings out
         function action(id: string, arg: string): void {
-            const it = root.items[id];
+            const it = root.widget(id);
             if (it && it.action) it.action(arg);
         }
         // a widget's own settings action (e.g. the Home entity picker): ... ipc call dock settings home
         function settings(id: string): void {
-            const it = root.items[id];
+            const it = root.widget(id);
             if (it && it.openSettings) it.openSettings();
         }
     }

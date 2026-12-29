@@ -84,6 +84,34 @@ QtObject {
         };
     }
 
+    // widgets the panel has a tile for ("w:<id>" tiles): the ones to keep loaded
+    function widgets(v) {
+        return v.conn.concat(v.shortcuts, v.topWide ? [v.topWide] : [], v.topSquares).filter(id => Quick.isWidget(id)).map(id => id.slice(2));
+    }
+
+    // card widths of the shortcuts grid (4 columns). wants: 0 = an icon tile (1 column), else a live widget's own width,
+    // which takes as many columns as it needs. A single row shares the width; free columns go to the row's widest widget.
+    function cardWidths(wants, width, gap) {
+        const unit = (width - 3 * gap) / 4;
+        const rows = [];
+        let used = 4;
+        wants.forEach(w => {
+            const n = w > 0 ? Math.max(1, Math.min(4, Math.ceil((w + 12 + gap) / (unit + gap)))) : 1;
+            if (used + n > 4) { rows.push([]); used = 0; }
+            rows[rows.length - 1].push({ w: w, n: n });
+            used += n;
+        });
+        const out = [];
+        rows.forEach(r => {
+            let sum = r.reduce((a, c) => a + c.n, 0), cols = 4;
+            if (rows.length === 1) cols = sum;
+            else if (sum < 4 && r.some(c => c.w > 0)) r.reduce((a, c) => c.w > a.w ? c : a).n += 4 - sum;
+            const u = (width - (cols - 1) * gap) / cols;
+            r.forEach(c => out.push(Math.floor(c.n * u + (c.n - 1) * gap)));
+        });
+        return out;
+    }
+
     // ---- builder draft: { order, zones{top,conn,shortcuts}, docked{id:zone}, hiddenMods[], custom[] } ----
     function parse(c) {
         c = c || cfg();

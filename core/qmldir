@@ -2,6 +2,8 @@ singleton Theme 1.0 Theme.qml
 singleton Dock 1.0 Dock.qml
 Tile 1.0 Tile.qml
 Icon 1.0 Icon.qml
+PanelWidgets 1.0 PanelWidgets.qml
+LiveTile 1.0 LiveTile.qml
 Popover 1.0 Popover.qml
 Slider 1.0 Slider.qml
 QsTile 1.0 QsTile.qml

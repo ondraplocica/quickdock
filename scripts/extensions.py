@@ -62,6 +62,8 @@ def cmd_list():
         m["source"] = "override" if i in b else "user"
         if i in b:
             m["builtinDir"] = b[i]["dir"]
+            if b[i].get("icon"):
+                m.setdefault("icon", b[i]["icon"])
         res.append(m)
     res.sort(key=lambda m: str(m.get("name", m["id"])).lower())
     out(res)

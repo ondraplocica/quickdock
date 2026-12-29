@@ -236,6 +236,12 @@ argv arrays (never run through a shell) and a leading `~/` is your home folder.
 `id` is lowercase letters, digits and `_`, and cannot reuse a built-in id. Entries that do not validate are ignored.
 You can also add plain *custom shortcut tiles* (a label, an icon and a shell command) in Settings → Quick settings.
 
+Every widget that is not on the bar, built-in or yours, is on the shelf of that page too. Its card there
+shows the widget's own tile, live, over the `name` of the manifest (the `icon` while the tile has no width). A click calls
+its `toggle()`, or `press()` if it has one (for a widget whose `toggle()` does more than open the dropdown, like the
+recorder); a widget without `toggle()` gets the clicks itself.
+It is loaded only while its tile is in the panel.
+
 ## Etiquette
 
 * Do not poll faster than you need to; timers keep running while the dock is hidden.

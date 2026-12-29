@@ -70,7 +70,7 @@ scripts/open-builder.sh [page]                           # standalone window, wo
 |---|---|
 | General | monitor, position, width, layout, style, corners, scales, opacities, margins |
 | Bar | drag widgets between the left / centre / right zones (a draft: Apply updates the bar) |
-| Quick settings | modules and tiles of the quick-settings panel, your own shortcut tiles (draft + Apply) |
+| Quick settings | modules and tiles of the quick-settings panel, any widget that is not on the bar, your own shortcut tiles (draft + Apply) |
 | Theme | Material You (live from DankMaterialShell), presets (Catppuccin, Nord, Gruvbox, Tokyo Night, Dracula, Rosé Pine, Terminal, …), your own themes with a colour editor, import / export as JSON, accent override |
 | Extensions | every widget, built-in or yours: its settings, add / remove from the bar, extra copies (`folder:work`), *Customise* (an editable copy in `~/.config/quickdock/widgets`), *New extension*, open its files |
 | Accounts | Google (OAuth client + sign-in), Home Assistant (URL + token, test), GitHub (`gh` login status), and **your own credentials** for your own widgets |
